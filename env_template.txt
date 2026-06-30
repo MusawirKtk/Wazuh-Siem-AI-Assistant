@@ -1,0 +1,13 @@
+# Environment Variables Template
+# Copy this file to .env and fill in your values
+
+# Django Settings
+SECRET_KEY=your-secret-key-here-generate-a-long-random-string
+DEBUG=True
+
+# OpenRouter API Configuration
+OPENROUTER_API_KEY=your-openrouter-api-key-here
+
+# Database (optional - defaults to SQLite)
+# DATABASE_URL=postgresql://user:password@localhost/dbname
+

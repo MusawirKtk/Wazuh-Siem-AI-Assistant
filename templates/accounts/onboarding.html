@@ -1,0 +1,452 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Setup — SOC Analyst AI</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+            background: #0d1117;
+            color: #e6edf3;
+            min-height: 100vh;
+            display: flex;
+            align-items: flex-start;
+            justify-content: center;
+            padding: 2rem 1rem;
+        }
+
+        .setup-wrap {
+            width: 100%;
+            max-width: 680px;
+        }
+
+        .setup-header {
+            text-align: center;
+            margin-bottom: 2.5rem;
+        }
+
+        .setup-header .icon { font-size: 3rem; margin-bottom: 0.5rem; }
+        .setup-header h1    { font-size: 1.6rem; font-weight: 700; }
+        .setup-header p     { color: #8b949e; margin-top: 0.4rem; font-size: 0.95rem; }
+
+        .section {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 10px;
+            padding: 1.75rem;
+            margin-bottom: 1.5rem;
+        }
+
+        .section-title {
+            font-size: 1rem;
+            font-weight: 600;
+            margin-bottom: 1.25rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            color: #c9d1d9;
+            border-bottom: 1px solid #21262d;
+            padding-bottom: 0.75rem;
+        }
+
+        .section-title .badge {
+            background: #21262d;
+            color: #8b949e;
+            font-size: 0.7rem;
+            font-weight: 500;
+            padding: 0.15rem 0.5rem;
+            border-radius: 20px;
+            margin-left: auto;
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1rem;
+        }
+
+        @media (max-width: 560px) { .form-row { grid-template-columns: 1fr; } }
+
+        .form-group { margin-bottom: 1rem; }
+        .form-group:last-child { margin-bottom: 0; }
+
+        label {
+            display: block;
+            font-size: 0.82rem;
+            font-weight: 500;
+            color: #8b949e;
+            margin-bottom: 0.35rem;
+            letter-spacing: 0.02em;
+            text-transform: uppercase;
+        }
+
+        input[type="text"],
+        input[type="url"],
+        input[type="password"] {
+            width: 100%;
+            padding: 0.6rem 0.8rem;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            color: #e6edf3;
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.15s;
+            font-family: inherit;
+        }
+
+        input:focus { border-color: #388bfd; box-shadow: 0 0 0 3px rgba(56,139,253,.1); }
+
+        .hint { font-size: 0.78rem; color: #6e7681; margin-top: 0.3rem; }
+
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            margin-top: 0.5rem;
+        }
+
+        .checkbox-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: #388bfd; cursor: pointer; }
+        .checkbox-row label { margin: 0; text-transform: none; font-size: 0.85rem; color: #c9d1d9; }
+
+        .test-btn {
+            background: #21262d;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            color: #c9d1d9;
+            font-size: 0.85rem;
+            font-weight: 500;
+            padding: 0.55rem 1rem;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            transition: background 0.15s, border-color 0.15s;
+            margin-top: 1rem;
+        }
+
+        .test-btn:hover { background: #30363d; border-color: #388bfd; }
+        .test-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+        .test-results {
+            margin-top: 0.75rem;
+            display: none;
+        }
+
+        .test-row {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.85rem;
+            padding: 0.4rem 0;
+            border-bottom: 1px solid #21262d;
+        }
+
+        .test-row:last-child { border-bottom: none; }
+
+        .test-icon { font-size: 1rem; width: 20px; flex-shrink: 0; }
+        .test-label { color: #8b949e; min-width: 140px; }
+        .test-message { color: #c9d1d9; }
+        .ok    { color: #3fb950; }
+        .fail  { color: #f97583; }
+        .skip  { color: #8b949e; }
+
+        .spinner {
+            display: inline-block;
+            width: 14px; height: 14px;
+            border: 2px solid #30363d;
+            border-top-color: #388bfd;
+            border-radius: 50%;
+            animation: spin .7s linear infinite;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        .actions {
+            display: flex;
+            gap: 1rem;
+            margin-top: 0.5rem;
+            align-items: center;
+        }
+
+        .btn-submit {
+            padding: 0.75rem 2rem;
+            background: #238636;
+            border: none;
+            border-radius: 6px;
+            color: #fff;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+
+        .btn-submit:hover { background: #2ea043; }
+
+        .messages-list {
+            list-style: none;
+            margin-bottom: 1.5rem;
+        }
+
+        .messages-list li {
+            padding: 0.65rem 1rem;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            margin-bottom: 0.5rem;
+        }
+
+        .messages-list .success { background: #1a3a1f; border: 1px solid #2ea043; color: #3fb950; }
+        .messages-list .error   { background: #3d1f1f; border: 1px solid #6e3535; color: #f97583; }
+        .messages-list .warning { background: #3d2f00; border: 1px solid #9e6a03; color: #d29922; }
+    </style>
+</head>
+<body>
+
+<div class="setup-wrap">
+
+    <div class="setup-header">
+        <div class="icon">🛡️</div>
+        <h1>Connect Your Wazuh</h1>
+        <p>Enter your credentials below. Everything is encrypted at rest.</p>
+    </div>
+
+    {% if messages %}
+    <ul class="messages-list">
+        {% for message in messages %}
+        <li class="{{ message.tags }}">{{ message }}</li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+
+    <form method="post" id="onboarding-form">
+        {% csrf_token %}
+
+        <!-- ── Organization ──────────────────────────────────────────────── -->
+        <div class="section">
+            <div class="section-title">Organization</div>
+            <div class="form-group">
+                <label for="org_name">Organization / team name</label>
+                <input type="text" name="org_name" id="org_name"
+                       value="{{ org.name|default:'' }}"
+                       placeholder="My Security Team">
+            </div>
+        </div>
+
+        <!-- ── Wazuh Manager ─────────────────────────────────────────────── -->
+        <div class="section">
+            <div class="section-title">
+                Wazuh Manager API
+                <span class="badge">Manager</span>
+            </div>
+
+            <div class="form-group">
+                <label for="wazuh_manager_url">Manager URL</label>
+                <input type="text" name="wazuh_manager_url" id="wazuh_manager_url"
+                       value="{{ org.wazuh_manager_url|default:'' }}"
+                       placeholder="https://wazuh.host:55000">
+                <p class="hint">Include the port (default :55000)</p>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="wazuh_manager_username">Username</label>
+                    <input type="text" name="wazuh_manager_username" id="wazuh_manager_username"
+                           value="{{ org.wazuh_manager_username|default:'' }}"
+                           placeholder="wazuh-wui" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="wazuh_manager_password">Password</label>
+                    <input type="password" name="wazuh_manager_password" id="wazuh_manager_password"
+                           placeholder="{% if org and org.wazuh_manager_password %}(unchanged){% else %}password{% endif %}"
+                           autocomplete="new-password">
+                </div>
+            </div>
+        </div>
+
+        <!-- ── Wazuh Indexer ─────────────────────────────────────────────── -->
+        <div class="section">
+            <div class="section-title">
+                Wazuh Indexer (OpenSearch / Elasticsearch)
+                <span class="badge">Indexer</span>
+            </div>
+
+            <div class="form-group">
+                <label for="wazuh_indexer_url">Indexer URL</label>
+                <input type="text" name="wazuh_indexer_url" id="wazuh_indexer_url"
+                       value="{{ org.wazuh_indexer_url|default:'' }}"
+                       placeholder="https://wazuh.indexer:9200">
+                <p class="hint">Enter the Indexer URL independently (default port :9200)</p>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="wazuh_indexer_username">Username</label>
+                    <input type="text" name="wazuh_indexer_username" id="wazuh_indexer_username"
+                           value="{{ org.wazuh_indexer_username|default:'' }}"
+                           placeholder="admin" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="wazuh_indexer_password">Password</label>
+                    <input type="password" name="wazuh_indexer_password" id="wazuh_indexer_password"
+                           placeholder="{% if org and org.wazuh_indexer_password %}(unchanged){% else %}SecretPassword{% endif %}"
+                           autocomplete="new-password">
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label for="wazuh_index_pattern">Index pattern</label>
+                <input type="text" name="wazuh_index_pattern" id="wazuh_index_pattern"
+                       value="{{ org.wazuh_index_pattern|default:'wazuh-alerts-*' }}"
+                       placeholder="wazuh-alerts-*">
+                <p class="hint">Override only if your Wazuh uses a custom index name</p>
+            </div>
+
+            <div class="checkbox-row">
+                <input type="checkbox" name="wazuh_verify_ssl" id="wazuh_verify_ssl"
+                       {% if org and org.wazuh_verify_ssl %}checked{% endif %}>
+                <label for="wazuh_verify_ssl">Verify SSL certificates</label>
+            </div>
+        </div>
+
+        <!-- ── OpenRouter ────────────────────────────────────────────────── -->
+        <div class="section">
+            <div class="section-title">
+                OpenRouter (LLM API)
+                <span class="badge">AI</span>
+            </div>
+
+            <div class="form-group">
+                <label for="openrouter_api_key">API Key</label>
+                <input type="password" name="openrouter_api_key" id="openrouter_api_key"
+                       placeholder="{% if org and org.openrouter_api_key %}(unchanged){% else %}sk-or-...{% endif %}"
+                       autocomplete="new-password">
+                <p class="hint">Get your key at <a href="https://openrouter.ai/keys" target="_blank" style="color:#388bfd">openrouter.ai/keys</a></p>
+            </div>
+
+            <div class="form-group">
+                <label for="openrouter_model">Model</label>
+                <input type="text" name="openrouter_model" id="openrouter_model"
+                       value="{{ org.openrouter_model|default:'openai/gpt-3.5-turbo' }}"
+                       placeholder="openai/gpt-3.5-turbo">
+                <p class="hint">Browse models at <a href="https://openrouter.ai/models" target="_blank" style="color:#388bfd">openrouter.ai/models</a></p>
+            </div>
+        </div>
+
+        <!-- ── Test + Submit ─────────────────────────────────────────────── -->
+        <div class="section">
+            <div class="section-title">Verify & Save</div>
+
+            <button type="button" class="test-btn" id="test-btn">
+                <span id="test-spinner" style="display:none" class="spinner"></span>
+                <span id="test-label">Test Connection</span>
+            </button>
+
+            <div class="test-results" id="test-results">
+                <div class="test-row" id="tr-manager">
+                    <span class="test-icon" id="ti-manager">⬜</span>
+                    <span class="test-label">Wazuh Manager</span>
+                    <span class="test-message" id="tm-manager">—</span>
+                </div>
+                <div class="test-row" id="tr-indexer">
+                    <span class="test-icon" id="ti-indexer">⬜</span>
+                    <span class="test-label">Wazuh Indexer</span>
+                    <span class="test-message" id="tm-indexer">—</span>
+                </div>
+                <div class="test-row" id="tr-openrouter">
+                    <span class="test-icon" id="ti-openrouter">⬜</span>
+                    <span class="test-label">OpenRouter</span>
+                    <span class="test-message" id="tm-openrouter">—</span>
+                </div>
+            </div>
+
+            <div class="actions" style="margin-top:1.5rem">
+                <button type="submit" class="btn-submit">Save &amp; Continue</button>
+                <span style="font-size:.8rem;color:#6e7681">You can update these settings any time from the sidebar.</span>
+            </div>
+        </div>
+
+    </form>
+</div>
+
+<script>
+(function () {
+    const btn     = document.getElementById('test-btn');
+    const spinner = document.getElementById('test-spinner');
+    const label   = document.getElementById('test-label');
+    const results = document.getElementById('test-results');
+
+    function iconFor(ok) {
+        if (ok === true)  return ['✅', 'ok'];
+        if (ok === false) return ['❌', 'fail'];
+        return ['⬜', 'skip'];
+    }
+
+    function setRow(prefix, ok, message) {
+        const icon = document.getElementById('ti-' + prefix);
+        const msg  = document.getElementById('tm-' + prefix);
+        const [ic, cls] = iconFor(ok);
+        icon.textContent  = ic;
+        msg.textContent   = message;
+        msg.className     = 'test-message ' + cls;
+    }
+
+    btn.addEventListener('click', async function () {
+        btn.disabled = true;
+        spinner.style.display = 'inline-block';
+        label.textContent = 'Testing…';
+        results.style.display = 'block';
+
+        // Show loading state
+        ['manager', 'indexer', 'openrouter'].forEach(k => {
+            document.getElementById('ti-' + k).textContent = '…';
+            document.getElementById('tm-' + k).textContent = 'Connecting…';
+            document.getElementById('tm-' + k).className   = 'test-message skip';
+        });
+
+        const payload = {
+            wazuh_manager_url:      document.getElementById('wazuh_manager_url').value,
+            wazuh_manager_username: document.getElementById('wazuh_manager_username').value,
+            wazuh_manager_password: document.getElementById('wazuh_manager_password').value,
+            wazuh_indexer_url:      document.getElementById('wazuh_indexer_url').value,
+            wazuh_indexer_username: document.getElementById('wazuh_indexer_username').value,
+            wazuh_indexer_password: document.getElementById('wazuh_indexer_password').value,
+            wazuh_verify_ssl:       document.getElementById('wazuh_verify_ssl').checked,
+            wazuh_index_pattern:    document.getElementById('wazuh_index_pattern').value,
+            openrouter_api_key:     document.getElementById('openrouter_api_key').value,
+            openrouter_model:       document.getElementById('openrouter_model').value,
+        };
+
+        try {
+            const resp = await fetch('/accounts/api/test-connection/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': document.querySelector('[name=csrfmiddlewaretoken]').value,
+                },
+                body: JSON.stringify(payload),
+            });
+
+            if (!resp.ok) throw new Error('Server error ' + resp.status);
+            const data = await resp.json();
+
+            setRow('manager',    data.wazuh_manager?.ok,    data.wazuh_manager?.message    || '—');
+            setRow('indexer',    data.wazuh_indexer?.ok,    data.wazuh_indexer?.message    || '—');
+            setRow('openrouter', data.openrouter?.ok,       data.openrouter?.message       || '—');
+
+        } catch (err) {
+            ['manager', 'indexer', 'openrouter'].forEach(k => setRow(k, false, err.message));
+        } finally {
+            btn.disabled = false;
+            spinner.style.display = 'none';
+            label.textContent = 'Test Connection';
+        }
+    });
+})();
+</script>
+
+</body>
+</html>

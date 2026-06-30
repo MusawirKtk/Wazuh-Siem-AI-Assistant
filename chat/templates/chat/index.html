@@ -1,0 +1,125 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOC Analyst AI Assistant</title>
+    <link rel="stylesheet" href="{% static 'css/style.css' %}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+</head>
+<body>
+<div class="app-layout">
+
+    <!-- ── Sidebar ───────────────────────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <button class="new-chat-btn" id="newChatBtn" title="New Chat">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+                New Chat
+            </button>
+        </div>
+
+        <div class="sidebar-conversations" id="conversationList">
+            <!-- populated by JS -->
+        </div>
+
+        <div class="sidebar-footer">
+            <a href="{% url 'chat:alerts_list' %}" class="sidebar-alerts-link">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+                </svg>
+                Alerts Dashboard
+            </a>
+            <a href="{% url 'accounts:settings' %}" class="sidebar-alerts-link" style="margin-top:.5rem">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                </svg>
+                Connection Settings
+            </a>
+        </div>
+    </aside>
+
+    <!-- ── Main area ─────────────────────────────────────────────────── -->
+    <div class="main-area">
+
+        <!-- Header -->
+        <header class="app-header">
+            <div class="header-content">
+                <button class="sidebar-toggle" id="sidebarToggle" title="Toggle sidebar">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="3" y1="6" x2="21" y2="6"/>
+                        <line x1="3" y1="12" x2="21" y2="12"/>
+                        <line x1="3" y1="18" x2="21" y2="18"/>
+                    </svg>
+                </button>
+                <div class="header-icon">🛡️</div>
+                <h1 class="header-title">SOC Analyst AI Assistant</h1>
+                <div class="header-actions">
+                    <div class="status-indicator">
+                        <span class="status-dot"></span>
+                        <span class="status-text">Online</span>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!-- Chat window -->
+        <div class="chat-container">
+            <div class="chat-messages" id="chatMessages">
+                <!-- Welcome message (shown only on empty conversations) -->
+                <div class="message assistant-message" id="welcomeMsg">
+                    <div class="message-content">
+                        <div class="message-avatar">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" fill="currentColor"/>
+                            </svg>
+                        </div>
+                        <div class="message-bubble">
+                            <div class="message-text">
+                                <p>Hi, I'm your SOC Analyst Assistant. I can help you investigate alerts, detect threat patterns, and respond to incidents.</p>
+                                <p>How can I help you today?</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Input Bar -->
+        <div class="input-container">
+            <div class="quick-actions" id="quickActions">
+                <button class="quick-action-btn" data-action="Analyze a suspicious email attachment">Analyze Email Attachment</button>
+                <button class="quick-action-btn" data-action="Investigate failed login attempts">Investigate Failed Logins</button>
+                <button class="quick-action-btn" data-action="Check for indicators of compromise">Check for IOCs</button>
+                <button class="quick-action-btn" data-action="Assess network anomaly severity">Assess Network Anomaly</button>
+            </div>
+
+            <div class="input-wrapper">
+                <textarea
+                    id="messageInput"
+                    placeholder="Ask about security alerts, threats, or investigations..."
+                    class="message-input"
+                    rows="1"
+                ></textarea>
+                <button id="sendButton" class="send-button disabled" aria-label="Send message">
+                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="input-hint">
+                 Ask about threat analysis, incident response, or security investigations
+            </div>
+        </div>
+
+    </div><!-- /main-area -->
+</div><!-- /app-layout -->
+
+<script src="{% static 'js/chat.js' %}"></script>
+</body>
+</html>

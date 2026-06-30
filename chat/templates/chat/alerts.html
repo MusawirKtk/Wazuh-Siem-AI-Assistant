@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Security Alerts - SOC Assistant</title>
+    {% load static %}
+    <link rel="stylesheet" href="{% static 'css/style.css' %}">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow-y: auto;
+            height: 100vh;
+            background: #212121;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            color: #ECECEC;
+        }
+
+        .alerts-container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 20px;
+            min-height: 100vh;
+        }
+
+        .alerts-header {
+            background: #2F2F2F;
+            padding: 30px;
+            border-radius: 12px;
+            margin-bottom: 30px;
+            color: #ECECEC;
+            border: 1px solid #3A3A3A;
+        }
+
+        .alerts-header h1 {
+            margin: 0 0 10px 0;
+            font-size: 1.75em;
+            font-weight: 500;
+        }
+        
+        .alerts-header p {
+            color: #A1A1AA;
+            margin-top: 0;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-top: 25px;
+        }
+
+        .stat-card {
+            background: #212121;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid #3A3A3A;
+        }
+
+        .stat-card h3 {
+            margin: 0 0 10px 0;
+            font-size: 0.85em;
+            color: #A1A1AA;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .stat-card .value {
+            font-size: 2em;
+            font-weight: 600;
+            color: #ECECEC;
+        }
+
+        .filters-section {
+            background: #2F2F2F;
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            border: 1px solid #3A3A3A;
+        }
+
+        .filters-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 15px;
+            align-items: end;
+        }
+
+        .filter-group {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .filter-group label {
+            margin-bottom: 8px;
+            font-weight: 500;
+            color: #A1A1AA;
+            font-size: 0.9em;
+        }
+
+        .filter-group input,
+        .filter-group select {
+            padding: 10px 12px;
+            background: #212121;
+            border: 1px solid #4A4A4A;
+            border-radius: 6px;
+            font-size: 0.95em;
+            color: #ECECEC;
+        }
+
+        .filter-group input:focus,
+        .filter-group select:focus {
+            outline: none;
+            border-color: #A1A1AA;
+        }
+
+        .filter-buttons {
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 500;
+            transition: all 0.2s;
+            font-size: 0.95em;
+        }
+
+        .btn-primary {
+            background: #ECECEC;
+            color: #212121;
+        }
+
+        .btn-primary:hover {
+            background: #FFFFFF;
+        }
+
+        .btn-secondary {
+            background: transparent;
+            color: #A1A1AA;
+            border: 1px solid #4A4A4A;
+        }
+
+        .btn-secondary:hover {
+            background: #3A3A3A;
+            color: #ECECEC;
+        }
+
+        .alerts-table {
+            margin-bottom: 30px;
+            background: #2F2F2F;
+            border-radius: 12px;
+            border: 1px solid #3A3A3A;
+            overflow: hidden;
+        }
+
+        .alert-item {
+            display: grid;
+            grid-template-columns: 100px 150px 1fr 180px 150px 120px;
+            gap: 20px;
+            padding: 16px 20px;
+            background: transparent;
+            border-bottom: 1px solid #3A3A3A;
+            align-items: center;
+        }
+
+        .alert-item:hover {
+            background: #3A3A3A;
+        }
+
+        .alert-item:last-child {
+            border-bottom: none;
+        }
+
+        .alert-severity {
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 0.75em;
+            text-align: center;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+        }
+
+        .severity-CRITICAL {
+            background: rgba(220, 38, 38, 0.2);
+            color: #FCA5A5;
+            border: 1px solid rgba(220, 38, 38, 0.3);
+        }
+
+        .severity-HIGH {
+            background: rgba(234, 88, 12, 0.2);
+            color: #FDBA74;
+            border: 1px solid rgba(234, 88, 12, 0.3);
+        }
+
+        .severity-MEDIUM {
+            background: rgba(202, 138, 4, 0.2);
+            color: #FDE047;
+            border: 1px solid rgba(202, 138, 4, 0.3);
+        }
+
+        .severity-LOW {
+            background: rgba(5, 150, 105, 0.2);
+            color: #6EE7B7;
+            border: 1px solid rgba(5, 150, 105, 0.3);
+        }
+
+        .alert-timestamp {
+            color: #A1A1AA;
+            font-size: 0.85em;
+            font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        }
+
+        .alert-description {
+            font-size: 0.95em;
+            color: #ECECEC;
+            line-height: 1.4;
+        }
+
+        .alert-device {
+            font-size: 0.85em;
+            color: #A1A1AA;
+        }
+
+        .alert-rule {
+            font-size: 0.85em;
+            color: #A1A1AA;
+            font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        }
+
+        .alert-level {
+            font-size: 0.85em;
+            color: #A1A1AA;
+            text-align: center;
+        }
+
+        .table-header {
+            display: grid;
+            grid-template-columns: 100px 150px 1fr 180px 150px 120px;
+            gap: 20px;
+            padding: 15px 20px;
+            background: #212121;
+            border-bottom: 1px solid #3A3A3A;
+            font-weight: 500;
+            font-size: 0.85em;
+            color: #A1A1AA;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 8px;
+            margin: 30px 0;
+            padding: 20px;
+        }
+
+        .pagination a,
+        .pagination span {
+            padding: 8px 16px;
+            border-radius: 6px;
+            text-decoration: none;
+            color: #A1A1AA;
+            background: #2F2F2F;
+            border: 1px solid #3A3A3A;
+            font-weight: 500;
+            transition: all 0.2s;
+            font-size: 0.9em;
+        }
+
+        .pagination a:hover {
+            background: #3A3A3A;
+            color: #ECECEC;
+            border-color: #4A4A4A;
+        }
+
+        .pagination .current {
+            background: #ECECEC;
+            color: #212121;
+            border-color: #ECECEC;
+            font-weight: 600;
+        }
+
+        .pagination .disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            pointer-events: none;
+        }
+
+        .no-alerts {
+            text-align: center;
+            padding: 60px 20px;
+            color: #A1A1AA;
+        }
+
+        .back-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 20px;
+            padding: 8px 16px;
+            background: transparent;
+            color: #A1A1AA;
+            text-decoration: none;
+            border-radius: 6px;
+            font-weight: 500;
+            transition: all 0.2s;
+            border: 1px solid transparent;
+            font-size: 0.9em;
+        }
+
+        .back-link:hover {
+            background: #2F2F2F;
+            color: #ECECEC;
+            border-color: #3A3A3A;
+        }
+    </style>
+</head>
+<body>
+    <div class="alerts-container">
+        <a href="{% url 'chat:index' %}" class="back-link">← Back to Chat</a>
+        
+        <div class="alerts-header">
+            <h1>Security Alerts Dashboard</h1>
+            <p>Real-time security alerts from Wazuh SIEM</p>
+            
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <h3>Total Alerts</h3>
+                    <div class="value">{{ total_count }}</div>
+                </div>
+                {% for stat in severity_stats %}
+                <div class="stat-card">
+                    <h3>{{ stat.severity }}</h3>
+                    <div class="value">{{ stat.count }}</div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="filters-section">
+            <form method="GET" action="{% url 'chat:alerts_list' %}">
+                <div class="filters-grid">
+                    <div class="filter-group">
+                        <label for="severity">Severity</label>
+                        <select name="severity" id="severity">
+                            <option value="">All Severities</option>
+                            <option value="CRITICAL" {% if current_severity == 'CRITICAL' %}selected{% endif %}>Critical</option>
+                            <option value="HIGH" {% if current_severity == 'HIGH' %}selected{% endif %}>High</option>
+                            <option value="MEDIUM" {% if current_severity == 'MEDIUM' %}selected{% endif %}>Medium</option>
+                            <option value="LOW" {% if current_severity == 'LOW' %}selected{% endif %}>Low</option>
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <label for="agent">Device/Agent</label>
+                        <select name="agent" id="agent">
+                            <option value="">All Devices</option>
+                            {% for agent_name in unique_agents %}
+                            <option value="{{ agent_name }}" {% if current_agent == agent_name %}selected{% endif %}>{{ agent_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <label for="search">Search</label>
+                        <input type="text" name="search" id="search" placeholder="Rule ID, description, tactic..." value="{{ current_search }}">
+                    </div>
+
+                    <div class="filter-buttons">
+                        <button type="submit" class="btn btn-primary">Apply Filters</button>
+                        <a href="{% url 'chat:alerts_list' %}" class="btn btn-secondary">Clear</a>
+                    </div>
+                </div>
+            </form>
+        </div>
+
+        <div class="alerts-table">
+            {% if alerts %}
+                <div class="table-header">
+                    <div>Severity</div>
+                    <div>Timestamp</div>
+                    <div>Description</div>
+                    <div>Device</div>
+                    <div>Rule ID</div>
+                    <div>Level</div>
+                </div>
+                {% for alert in alerts %}
+                <div class="alert-item">
+                    <div class="alert-severity severity-{{ alert.severity }}">
+                        {{ alert.severity }}
+                    </div>
+                    <div class="alert-timestamp">
+                        {{ alert.timestamp|date:"m/d/y H:i" }}
+                    </div>
+                    <div class="alert-description">
+                        {{ alert.rule_description }}
+                    </div>
+                    <div class="alert-device">
+                        {{ alert.agent_name }}
+                    </div>
+                    <div class="alert-rule">
+                        {{ alert.rule_id }}
+                    </div>
+                    <div class="alert-level">
+                        Level {{ alert.rule_level }}
+                    </div>
+                </div>
+                {% endfor %}
+            {% else %}
+                <div class="no-alerts">
+                    <h2>No Alerts Found</h2>
+                    <p>Try adjusting your filters or check back later.</p>
+                </div>
+            {% endif %}
+        </div>
+
+        {% if alerts.has_other_pages %}
+        <div class="pagination">
+            {% if alerts.has_previous %}
+                <a href="?page=1{% if current_severity %}&severity={{ current_severity }}{% endif %}{% if current_agent %}&agent={{ current_agent }}{% endif %}{% if current_search %}&search={{ current_search }}{% endif %}">First</a>
+                <a href="?page={{ alerts.previous_page_number }}{% if current_severity %}&severity={{ current_severity }}{% endif %}{% if current_agent %}&agent={{ current_agent }}{% endif %}{% if current_search %}&search={{ current_search }}{% endif %}">Previous</a>
+            {% endif %}
+
+            <span class="current">
+                Page {{ alerts.number }} of {{ alerts.paginator.num_pages }}
+            </span>
+
+            {% if alerts.has_next %}
+                <a href="?page={{ alerts.next_page_number }}{% if current_severity %}&severity={{ current_severity }}{% endif %}{% if current_agent %}&agent={{ current_agent }}{% endif %}{% if current_search %}&search={{ current_search }}{% endif %}">Next</a>
+                <a href="?page={{ alerts.paginator.num_pages }}{% if current_severity %}&severity={{ current_severity }}{% endif %}{% if current_agent %}&agent={{ current_agent }}{% endif %}{% if current_search %}&search={{ current_search }}{% endif %}">Last</a>
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+</body>
+</html>

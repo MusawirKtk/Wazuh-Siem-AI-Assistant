@@ -1,0 +1,192 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign In — SOC Analyst AI</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+            background: #0d1117;
+            color: #e6edf3;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .auth-card {
+            background: #161b22;
+            border: 1px solid #30363d;
+            border-radius: 12px;
+            padding: 2.5rem;
+            width: 100%;
+            max-width: 400px;
+        }
+
+        .brand {
+            text-align: center;
+            margin-bottom: 2rem;
+        }
+
+        .brand-icon {
+            font-size: 2.5rem;
+            margin-bottom: 0.5rem;
+        }
+
+        .brand h1 {
+            font-size: 1.3rem;
+            font-weight: 600;
+            color: #e6edf3;
+        }
+
+        .brand p {
+            font-size: 0.85rem;
+            color: #8b949e;
+            margin-top: 0.25rem;
+        }
+
+        .form-group {
+            margin-bottom: 1.2rem;
+        }
+
+        label {
+            display: block;
+            font-size: 0.85rem;
+            font-weight: 500;
+            color: #c9d1d9;
+            margin-bottom: 0.4rem;
+        }
+
+        input[type="email"],
+        input[type="password"],
+        input[type="text"] {
+            width: 100%;
+            padding: 0.65rem 0.85rem;
+            background: #0d1117;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            color: #e6edf3;
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.15s;
+        }
+
+        input:focus {
+            border-color: #388bfd;
+        }
+
+        .btn-primary {
+            width: 100%;
+            padding: 0.7rem;
+            background: #1f6feb;
+            border: none;
+            border-radius: 6px;
+            color: #fff;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s;
+            margin-top: 0.5rem;
+        }
+
+        .btn-primary:hover { background: #388bfd; }
+
+        .auth-footer {
+            text-align: center;
+            margin-top: 1.5rem;
+            font-size: 0.85rem;
+            color: #8b949e;
+        }
+
+        .auth-footer a {
+            color: #388bfd;
+            text-decoration: none;
+        }
+
+        .auth-footer a:hover { text-decoration: underline; }
+
+        .errorlist {
+            background: #3d1f1f;
+            border: 1px solid #6e3535;
+            border-radius: 6px;
+            padding: 0.6rem 0.9rem;
+            margin-bottom: 1rem;
+            list-style: none;
+            font-size: 0.85rem;
+            color: #f97583;
+        }
+
+        .messages {
+            list-style: none;
+            margin-bottom: 1rem;
+        }
+
+        .messages li {
+            padding: 0.6rem 0.9rem;
+            border-radius: 6px;
+            font-size: 0.85rem;
+        }
+
+        .messages li.error   { background: #3d1f1f; border: 1px solid #6e3535; color: #f97583; }
+        .messages li.success { background: #1a3a1f; border: 1px solid #2ea043; color: #3fb950; }
+        .messages li.warning { background: #3d2f00; border: 1px solid #9e6a03; color: #d29922; }
+    </style>
+</head>
+<body>
+
+<div class="auth-card">
+    <div class="brand">
+        <div class="brand-icon">🛡️</div>
+        <h1>SOC Analyst AI</h1>
+        <p>Sign in to your account</p>
+    </div>
+
+    {% if messages %}
+    <ul class="messages">
+        {% for message in messages %}
+        <li class="{{ message.tags }}">{{ message }}</li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+
+    <form method="post" action="{% url 'account_login' %}">
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+        <ul class="errorlist">
+            {% for error in form.non_field_errors %}
+            <li>{{ error }}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+
+        <div class="form-group">
+            <label for="id_login">Email address</label>
+            <input type="email" name="login" id="id_login"
+                   value="{{ form.login.value|default:'' }}"
+                   placeholder="you@example.com" autocomplete="email" autofocus>
+            {% for error in form.login.errors %}<p style="color:#f97583;font-size:.8rem;margin-top:.3rem">{{ error }}</p>{% endfor %}
+        </div>
+
+        <div class="form-group">
+            <label for="id_password">Password</label>
+            <input type="password" name="password" id="id_password"
+                   placeholder="••••••••" autocomplete="current-password">
+            {% for error in form.password.errors %}<p style="color:#f97583;font-size:.8rem;margin-top:.3rem">{{ error }}</p>{% endfor %}
+        </div>
+
+        <input type="hidden" name="next" value="{{ request.GET.next }}">
+        <button type="submit" class="btn-primary">Sign In</button>
+    </form>
+
+    <div class="auth-footer">
+        Don't have an account? <a href="{% url 'account_signup' %}">Sign up</a>
+    </div>
+</div>
+
+</body>
+</html>
