@@ -987,8 +987,12 @@ class LangChainSOCService:
                 messages.append(response)
 
                 if not getattr(response, 'tool_calls', None):
-                    # No more tool calls — return final answer
-                    return response.content, evidence, tools_called
+                    # No more tool calls — return final answer (some models
+                    # occasionally return an empty message: ask once more)
+                    text = _message_text(response)
+                    if not text.strip():
+                        text = self._force_final_answer(messages)
+                    return text, evidence, tools_called
 
                 # Execute each requested tool and append ToolMessages
                 for tc in response.tool_calls:
@@ -1015,9 +1019,9 @@ class LangChainSOCService:
                         )
                     )
 
-            # Exceeded iterations — get a final non-tool response
-            final = self.llm.invoke(messages)
-            return final.content, evidence, tools_called
+            # Tool budget used up — ask explicitly for the final answer.
+            # (Without this instruction some models return an empty message.)
+            return self._force_final_answer(messages), evidence, tools_called
 
         except Exception as e:
             # Graceful degradation: fall back to simple chain if agent fails
@@ -1028,6 +1032,19 @@ class LangChainSOCService:
             messages_simple = self.prompt.format_messages(input=enhanced, chat_history=chat_history)
             response = self.llm.invoke(messages_simple)
             return response.content, evidence + [alert_context], tools_called + [('fallback_simple', {})]
+
+    def _force_final_answer(self, messages):
+        """Ask the model for its final answer from the tool results gathered so far."""
+        messages.append(HumanMessage(content=(
+            "Tool-call budget reached. Using only the tool results above, write your final "
+            "answer to the analyst's question now. Do not call any more tools."
+        )))
+        final = self.llm.invoke(messages)
+        text = _message_text(final)
+        if not text.strip():
+            text = ("I gathered alert data but could not produce a summary for this question. "
+                    "Please rephrase it or narrow it down (e.g. a single IP, host or time window).")
+        return text
 
     # ──────────────────────────────────────────────────────────────────────────
     # Agent tool definitions
@@ -1066,12 +1083,9 @@ class LangChainSOCService:
                     q = q.filter(timestamp__gte=time_filter)
 
                 # Severity
-                if 'critical' in ql:
-                    q = q.filter(severity='CRITICAL')
-                elif 'high' in ql:
-                    q = q.filter(severity='HIGH')
-                elif 'medium' in ql:
-                    q = q.filter(severity='MEDIUM')
+                sevs = _parse_severities(ql)
+                if sevs:
+                    q = q.filter(severity__in=sevs)
 
                 lm = re.search(r'level\s+(\d+)', ql)
                 if lm:
@@ -1124,8 +1138,8 @@ class LangChainSOCService:
                         )
                         break
 
-                alerts = q.order_by('-timestamp')[:15]
-                if not alerts.exists():
+                alerts = _rank_by_query_terms(q, query, limit=15)
+                if not alerts:
                     return "No alerts found matching the criteria."
 
                 now_ts = timezone.now()
@@ -1637,15 +1651,10 @@ class LangChainSOCService:
             if lm:
                 q = q.filter(rule_level__gte=int(lm.group(1)))
                 severity_filters.append(f"Level {lm.group(1)}+")
-            if 'critical' in msg_lower:
-                severity_filters.append('CRITICAL')
-                q = q.filter(severity='CRITICAL')
-            elif 'high' in msg_lower:
-                severity_filters.append('HIGH')
-                q = q.filter(severity='HIGH')
-            elif 'medium' in msg_lower:
-                severity_filters.append('MEDIUM')
-                q = q.filter(severity='MEDIUM')
+            sevs = _parse_severities(msg_lower)
+            if sevs:
+                severity_filters.extend(sevs)
+                q = q.filter(severity__in=sevs)
 
             # ── Agent filter — dynamic lookup against real DB names ──────────
             agent_applied = False
@@ -1748,9 +1757,9 @@ class LangChainSOCService:
                 ]
             )
             limit   = 50 if is_correlation else 10
-            alerts  = q.order_by('-timestamp')[:limit]
+            alerts  = _rank_by_query_terms(q, user_message, limit=limit)
 
-            if not alerts.exists():
+            if not alerts:
                 # ── Semantic fallback ─────────────────────────────────────────
                 semantic_results = service_ref_semantic(self, user_message)
                 if semantic_results:
@@ -1922,9 +1931,76 @@ class LangChainSOCService:
 # Module-level helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _message_text(message) -> str:
+    """Text of an LLM message; handles providers that return content parts."""
+    content = getattr(message, 'content', '') or ''
+    if isinstance(content, list):
+        content = "".join(
+            part.get('text', '') if isinstance(part, dict) else str(part) for part in content
+        )
+    return str(content)
+
+
+_SEVERITY_WORDS = (('critical', 'CRITICAL'), ('high', 'HIGH'), ('medium', 'MEDIUM'), ('low', 'LOW'))
+
+
+def _parse_severities(text_lower: str) -> list:
+    """All severities named in a question: 'high and critical' -> ['CRITICAL', 'HIGH']."""
+    return [label for word, label in _SEVERITY_WORDS
+            if re.search(r'\b' + word + r'\b', text_lower)]
+
+
 def service_ref_semantic(service_instance, query, k=8):
     """Thin wrapper so closures inside _query_alerts_context can call semantic search."""
     return service_instance.semantic_search_alerts(query, k=k)
+
+
+_QUERY_STOPWORDS = {
+    'alert', 'alerts', 'show', 'list', 'find', 'give', 'from', 'with', 'that', 'this', 'what',
+    'which', 'when', 'where', 'were', 'there', 'their', 'about', 'involving', 'investigate',
+    'analyze', 'analyse', 'analysis', 'agent', 'host', 'device', 'system', 'last', 'past',
+    'hour', 'hours', 'days', 'week', 'today', 'yesterday', 'minutes', 'recent', 'latest', 'ago',
+    'critical', 'high', 'medium', 'level', 'severity', 'and', 'the', 'any', 'all', 'have',
+    'has', 'been', 'into', 'over', 'summarise', 'summarize', 'threats', 'threat', 'is', 'it',
+    'a', 'an', 'of', 'on', 'in', 'to', 'for', 'me', 'please', 'false', 'positive', 'malicious',
+}
+
+
+def _query_terms(text: str) -> list:
+    """Content words of a question (process names, phrases) used to rank alerts."""
+    text = (text or '').lower()
+    text = re.sub(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', ' ', text)          # IPs are filtered elsewhere
+    tokens = re.findall(r'[a-z0-9][a-z0-9_.\-]*[a-z0-9]', text)
+    terms = []
+    for tok in tokens:
+        if tok in _QUERY_STOPWORDS or tok.isdigit() or len(tok) < 4:
+            continue
+        if tok not in terms:
+            terms.append(tok)
+    return terms
+
+
+def _rank_by_query_terms(qs, text: str, limit: int = 15, pool: int = 500) -> list:
+    """
+    Newest-first, but alerts whose description/log contain the question's
+    content words (e.g. "chrome.exe", "injection") come first. Without this,
+    a specific older alert is hidden behind newer unrelated alerts on the
+    same host.
+    """
+    candidates = list(qs.order_by('-timestamp')[:pool])
+    terms = _query_terms(text)
+    # Ignore words that are part of a host name in the question (agent filter handles those)
+    hosts = {a.agent_name.lower() for a in candidates if a.agent_name}
+    terms = [t for t in terms if not any(t in h for h in hosts)]
+    if not terms:
+        return candidates[:limit]
+
+    def score(a):
+        hay = f"{a.rule_description or ''} {a.full_log or ''}".lower()
+        return sum(1 for t in terms if t in hay)
+
+    ranked = sorted(candidates, key=lambda a: (-score(a), -a.timestamp.timestamp()))
+    return ranked[:limit]
 
 
 def _parse_time_from_text(text_lower, now):

@@ -100,6 +100,55 @@ class ServicePipelineTests(TestCase):
         self.assertIn("198.51.100.23", tool_msgs[0].content)
         self.assertTrue(trace["verification"]["n_unverified"] == 0, trace["verification"])
 
+    def test_tool_budget_exhausted_still_returns_an_answer(self):
+        service = make_service()
+        call = {"name": "get_statistics", "args": {"time_range": "24h"}, "id": "c"}
+        fake = FakeLLM([AIMessage(content="", tool_calls=[call])] * 4 + ["Final summary."])
+        service.llm = fake
+        service._llm_with_tools = fake
+        trace = service.chat_with_trace("investigate the last 24h", [])
+        self.assertEqual(trace["raw_answer"], "Final summary.")
+        self.assertIn("Tool-call budget reached", fake.calls[-1][-1].content)
+
+    def test_empty_final_message_is_retried(self):
+        service = make_service()
+        fake = FakeLLM([AIMessage(content=""), "Recovered answer."])
+        service.llm = fake
+        service._llm_with_tools = fake
+        self.assertEqual(service.chat_with_trace("investigate ubuntu-vm", [])["raw_answer"],
+                         "Recovered answer.")
+
+    def test_multiple_severities_are_all_retrieved(self):
+        WazuhAlert.objects.create(
+            alert_id="t-high-0001", timestamp=timezone.now() - timedelta(minutes=5),
+            rule_id="5710", rule_level=8, rule_description="sshd: brute force from 203.0.113.77",
+            rule_groups=[], mitre_tactic=["credential-access"], agent_id="002",
+            agent_name="ubuntu-vm", agent_ip="10.0.0.10", raw_data={})
+        service = make_service()
+        context = service._query_alerts_context("show high and critical alerts on ubuntu-vm", [], {})
+        self.assertIn("t-high-0001", context)   # HIGH
+        self.assertIn("t-inj-0001", context)    # CRITICAL
+
+    def test_specific_older_alert_not_hidden_by_newer_ones(self):
+        old = WazuhAlert.objects.create(
+            alert_id="t-chrome-0001", timestamp=timezone.now() - timedelta(hours=4),
+            rule_id="61610", rule_level=12,
+            rule_description=r"Explorer process was accessed by C:\Users\Public\chrome.exe, possible process injection",
+            rule_groups=[], mitre_tactic=["defense-evasion"], agent_id="001",
+            agent_name="WIN-WS01", agent_ip="10.0.0.20", raw_data={})
+        for i in range(30):   # newer, unrelated noise on the same host
+            WazuhAlert.objects.create(
+                alert_id=f"t-noise-{i:04d}", timestamp=timezone.now() - timedelta(minutes=i),
+                rule_id="60106", rule_level=3, rule_description="Windows logon success",
+                rule_groups=[], mitre_tactic=[], agent_id="001", agent_name="WIN-WS01",
+                agent_ip="10.0.0.20", raw_data={})
+        service = make_service()
+        tools = {t.name: t for t in service._agent_tools}
+        out = tools["search_alerts"].invoke({"query": "process injection chrome.exe on WIN-WS01 last 5 hours"})
+        self.assertIn(old.alert_id, out.split("**Alert 2:**")[0])
+        ctx = service._query_alerts_context("is the chrome.exe alert on WIN-WS01 from 4 hours ago malicious?", [], {})
+        self.assertIn(old.alert_id, ctx)
+
     def test_agent_prompt_lists_graph_tool_and_rule(self):
         from chat.langchain_service import AGENT_SYSTEM_PROMPT, SOC_SYSTEM_PROMPT
         self.assertIn("correlate_graph", AGENT_SYSTEM_PROMPT)
