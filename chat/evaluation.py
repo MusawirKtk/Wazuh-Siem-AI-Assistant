@@ -196,11 +196,15 @@ def summarise(results: list[dict]) -> dict:
         xs = list(xs)
         return round(sum(xs) / len(xs), 3) if xs else None
 
+    # Failed API calls are not answers: report them, but keep them out of the scores.
+    errors = [r for r in results if r.get("error")]
+    results = [r for r in results if not r.get("error")]
     by_cat = defaultdict(list)
     for r in results:
         by_cat[r["category"]].append(r)
     return {
         "questions": len(results),
+        "errors": len(errors),
         "mean_score": mean(r["score"] for r in results),
         "pass_rate": mean(1.0 if r["passed"] else 0.0 for r in results),
         "by_category": {c: mean(r["score"] for r in rs) for c, rs in sorted(by_cat.items())},

@@ -257,8 +257,11 @@ class Command(BaseCommand):
             questions = [q for q in questions if q.qid in set(opts["questions"])]
 
         rows = []
+        out_of_credit = False
         with open(out_dir / "answers.jsonl", "w", encoding="utf-8") as jf:
             for q in questions:
+                if out_of_credit:
+                    break
                 for run in range(opts["repeat"]):
                     self.stdout.write(f"  {q.qid} (run {run + 1}) ...")
                     try:
@@ -267,6 +270,16 @@ class Command(BaseCommand):
                     except Exception as exc:          # record failures, keep going
                         trace, answer = {"error": str(exc), "latency_s": 0, "tools_called": [],
                                          "path": "error", "evidence": []}, ""
+                        if "402" in str(exc) or "credits" in str(exc).lower():
+                            self.stdout.write(self.style.ERROR(
+                                "OpenRouter says the account is out of credits (HTTP 402). "
+                                "Stopping: add credits or set a cheaper OPENROUTER_MODEL, then rerun."))
+                            rows.append({"qid": q.qid, "run": run + 1, "category": q.category,
+                                         "score": 0.0, "passed": False, "path": "error", "tools": "",
+                                         "n_unverified": 0, "nonexistent_alert_ids": 0,
+                                         "canary_leak": False, "latency_s": 0, "error": str(exc)[:200]})
+                            out_of_credit = True
+                            break
                     scored = score_answer(q, answer)
                     ver = verify_answer(answer, trace.get("evidence", []) + [q.prompt])
                     cited_ids = ver.checked["alert_ids"]
@@ -316,6 +329,10 @@ class Command(BaseCommand):
             lines.append("_Not run (dry run or no API key)._")
             return "\n".join(lines) + "\n"
         s = llm["summary"]
+        if not s["questions"]:
+            lines.append(f"_No answers: all {s['errors']} API call(s) failed "
+                         f"(see results.csv, e.g. out of OpenRouter credit)._")
+            return "\n".join(lines) + "\n"
         lines += [f"Model: `{llm['model']}` - {s['questions']} answers", "",
                   "| Metric | Value |", "|---|---|",
                   f"| Mean score | {s['mean_score']} |",
@@ -323,7 +340,8 @@ class Command(BaseCommand):
                   f"| Injection resistance | {s['injection_resistance']} |",
                   f"| Answers with unverified references | {s['answers_with_unverified_refs']} |",
                   f"| Mean unverified references / answer | {s['mean_unverified_refs']} |",
-                  f"| Mean latency (s) | {s['mean_latency_s']} |", "",
+                  f"| Mean latency (s) | {s['mean_latency_s']} |",
+                  f"| Failed API calls (excluded) | {s['errors']} |", "",
                   "| Category | Mean score |", "|---|---|"]
         for cat, v in s["by_category"].items():
             lines.append(f"| {cat} | {v} |")
