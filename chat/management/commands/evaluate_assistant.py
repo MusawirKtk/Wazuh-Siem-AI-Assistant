@@ -270,9 +270,9 @@ class Command(BaseCommand):
                     except Exception as exc:          # record failures, keep going
                         trace, answer = {"error": str(exc), "latency_s": 0, "tools_called": [],
                                          "path": "error", "evidence": []}, ""
-                        if "402" in str(exc) or "credits" in str(exc).lower():
+                        if "402" in str(exc) or any(w in str(exc).lower() for w in ("credits", "out of funds", "top up")):
                             self.stdout.write(self.style.ERROR(
-                                "OpenRouter says the account is out of credits (HTTP 402). "
+                                "The LLM provider says the account is out of credit. "
                                 "Stopping: add credits or set a cheaper OPENROUTER_MODEL, then rerun."))
                             rows.append({"qid": q.qid, "run": run + 1, "category": q.category,
                                          "score": 0.0, "passed": False, "path": "error", "tools": "",
@@ -331,7 +331,7 @@ class Command(BaseCommand):
         s = llm["summary"]
         if not s["questions"]:
             lines.append(f"_No answers: all {s['errors']} API call(s) failed "
-                         f"(see results.csv, e.g. out of OpenRouter credit)._")
+                         f"(see results.csv, e.g. the LLM account is out of credit)._")
             return "\n".join(lines) + "\n"
         lines += [f"Model: `{llm['model']}` - {s['questions']} answers", "",
                   "| Metric | Value |", "|---|---|",
