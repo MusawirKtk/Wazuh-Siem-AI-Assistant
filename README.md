@@ -208,6 +208,11 @@ RUN_LLM_TESTS=1 python manage.py test     # also run live LLM integration tests
 - **Recommends, does not act.** Responses stay human-in-the-loop. SOAR-style automated containment with safety checks is future work.
 - **One model at a time.** Comparing hosted and local or open models on the same harness is straightforward but not yet reported.
 
+## Authors
+
+- **Musawir Khalid** ([MusawirKtk](https://github.com/MusawirKtk)): co-author of the original final-year project, and author of version 2.
+- **Faheem** ([10Faheem](https://github.com/10Faheem)): co-author of the original final-year project.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
