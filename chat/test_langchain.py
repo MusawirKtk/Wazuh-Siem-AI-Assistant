@@ -8,8 +8,16 @@ from chat.langchain_service import get_langchain_service
 from chat.models import WazuhAlert, ChatMessage
 from datetime import datetime
 import json
+import os
+import unittest
+
+# These tests call the real LLM (OpenRouter) and download the embedding model.
+# They are skipped by default; run with RUN_LLM_TESTS=1 and a configured .env.
+RUN_LLM_TESTS = os.getenv('RUN_LLM_TESTS') == '1'
+_skip_llm = unittest.skipUnless(RUN_LLM_TESTS, "set RUN_LLM_TESTS=1 to run live LLM tests")
 
 
+@_skip_llm
 class LangChainIntegrationTest(TestCase):
     """Test LangChain service integration"""
     
@@ -132,6 +140,7 @@ class LangChainIntegrationTest(TestCase):
         print("✓ All existing endpoints still work")
 
 
+@_skip_llm
 class LangChainServiceTest(TestCase):
     """Test LangChain service methods"""
     

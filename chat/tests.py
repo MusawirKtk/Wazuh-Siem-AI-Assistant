@@ -8,7 +8,17 @@ class ChatViewsTestCase(TestCase):
     """Test cases for chat views"""
     
     def setUp(self):
+        # Every page except /accounts/ and /admin/ requires a logged-in,
+        # onboarded user (accounts.middleware.OnboardingMiddleware).
+        from accounts.models import Organization, User
+        org = Organization.objects.create(name="Test SOC", onboarding_complete=True)
+        user = User.objects.create_user(username="analyst", password="unused-test-pw", organization=org)
         self.client = Client()
+        self.client.force_login(user)
+
+    def test_anonymous_user_is_redirected_to_login(self):
+        response = Client().get(reverse('chat:index'))
+        self.assertEqual(response.status_code, 302)
     
     def test_index_view(self):
         """Test that index view renders correctly"""

@@ -1,10 +1,10 @@
 """
-LangChain-based SOC Assistant Service  
+LangChain-based SOC Assistant Service
 ─────────────────────────────────────────
-Improvements over 
-  • Model          : GPT-4o  (function-calling, 128k context, far better reasoning)
+  • Model          : GPT-4o via OpenRouter by default; any OpenAI-compatible
+                     endpoint (e.g. local Ollama) via OPENROUTER_BASE_URL / OPENROUTER_MODEL
   • Temperature    : 0.2     (more deterministic for security analysis)
-  • Max tokens     : 2048    (avoids truncation on long analyses)
+  • Max tokens     : 2048    (OPENROUTER_MAX_TOKENS; avoids truncation on long analyses)
   • Hybrid retrieval: DB keyword search  +  Chroma semantic search (merged, de-duped)
   • Real agent     : bind_tools() tool-calling loop (max 4 iterations) for complex
                      investigation queries — no legacy AgentExecutor dependency
@@ -14,6 +14,14 @@ Improvements over
                      tactic progressions for the same source IP / time window
   • Attack timeline: chronological reconstruction of what happened to/from an entity
   • Enhanced correlation: time-window bucketing + src→dst pair analysis
+  • Entity-graph correlation (correlate_graph): alerts sharing attacker IPs,
+                     users or processes are merged into explained incidents
+  • Injection hardening: all alert-derived text is sanitised and wrapped in
+                     <untrusted_data> blocks (see chat/security.py)
+  • Evidence-based false-positive notes: no "benign" verdict from a process
+                     name or folder alone
+  • Answer verification: cited alert IDs / IPs / rule IDs are checked against
+                     the data actually retrieved (see chat/verification.py)
 """
 
 from langchain_openai import ChatOpenAI
@@ -31,6 +39,16 @@ from collections import defaultdict
 import re
 import json
 from pathlib import Path
+import time
+
+from .security import (
+    UNTRUSTED_DATA_RULE,
+    assess_false_positive,
+    sanitize_untrusted,
+    wrap_untrusted,
+)
+from .verification import verify_answer, format_verification_note
+from .graph_correlation import correlate_alerts_graph, format_incidents
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -92,7 +110,7 @@ When analyzing security scenarios:
 - When kill-chain patterns are detected, explain the full attack progression
 
 If alert data is provided with details (Rule ID, Device, IPs, etc.):
-- **Reference the specific alerts by their details** (e.g., "Alert from device DESKTOP-B4MJC0B with Rule ID 60204")
+- **Reference the specific alerts by their details** (e.g., "Alert from device WIN-WS01 with Rule ID 60204")
 - Analyze the specific alerts shown with their context
 - Identify patterns or anomalies across the provided alerts
 - Correlate source/destination IPs if suspicious activity is detected
@@ -116,11 +134,11 @@ If alert data is provided with details (Rule ID, Device, IPs, etc.):
 - Recommend containment actions appropriate to that stage
 
 **When analyzing process injection, credential access, or execution alerts:**
-- Before giving containment recommendations, check if the flagged process is a known legitimate application.
-- Known legitimate processes that frequently generate false positives due to JIT compilation, Electron internals, or browser sandboxing include: Cursor.exe, Code.exe, electron.exe, chrome.exe, firefox.exe, msedge.exe, OneDrive.exe, Teams.exe, Zoom.exe, Discord.exe, Steam.exe, Slack.exe, Spotify.exe, and any Office/Adobe application.
-- Any process running from `Program Files`, `AppData\Local\Programs`, or `AppData\Roaming` should be treated as potentially legitimate.
-- **MANDATORY**: If the flagged process is Cursor.exe, Code.exe, or any other known Electron/browser/office application — you MUST lead your response with: "⚠ **Likely False Positive**: These alerts are almost certainly caused by [process name]'s normal operation (JIT compilation / Electron sandboxing), NOT malicious activity." Do NOT present these as a "sophisticated attack" or evidence of compromise unless there is strong corroborating evidence (unsigned binary hash, unusual network connections, unexpected parent process).
-- Only escalate to containment if additional corroborating evidence is present (unusual parent process, unexpected network connections, unsigned binary, or other related alerts).
+- Applications such as Cursor, VS Code, Chrome, Edge, Teams or Office often trip these rules through JIT compilation or sandboxing, but attackers deliberately reuse those names (MITRE T1036.005 Masquerading). A process name or folder alone is NEVER enough to call an alert benign.
+- Alerts may carry a pre-computed note:
+  - "Possible false positive" — the binary runs from the vendor's install location AND no high-severity or escalating alert occurred on the same host in the same time window. Say it is probably benign, and still advise checking the signature/hash.
+  - "Needs verification" — the name is familiar but the path is missing or unusual, or other suspicious activity co-occurs. Treat it as suspicious and list the checks (signature, hash, parent process, network connections, related alerts).
+- State which evidence supports your verdict. Do not label an alert a false positive without such evidence.
 
 **When answering follow-up questions about IPs and login attempts:**
 - Always clearly distinguish between the ATTACKER IP (source of network attack, appears in `data.src_ip` or log payloads) and the VICTIM/ENDPOINT IP (the Wazuh-monitored host, `agent.ip`).
@@ -138,8 +156,8 @@ agent.id: "004" AND rule.level >= 10
 
 **Common Wazuh Field Names:**
 - `agent.id` - Agent ID (use quotes: "004")
-- `agent.name` - Agent hostname (e.g. "DESKTOP-B4MJC0B")
-- `agent.ip` - The IP address of the monitored endpoint/agent itself (e.g. "192.168.100.162")
+- `agent.name` - Agent hostname (e.g. "WIN-WS01")
+- `agent.ip` - The IP address of the monitored endpoint/agent itself (e.g. "10.10.20.15")
 - `rule.id` - Rule ID (numeric, no quotes: 86601)
 - `rule.level` - Severity level (numeric: >= 10)
 - `rule.description` - Rule description text
@@ -155,9 +173,9 @@ This is the most common mistake when writing Wazuh queries. Use the correct fiel
 
 | Scenario | Correct field | Wrong field |
 |---|---|---|
-| Find all alerts FROM a specific endpoint (by its IP) | `agent.ip: "192.168.100.162"` | `data.src_ip: "192.168.100.162"` |
-| Find alerts where an ATTACKER's IP is the source of a network attack | `data.src_ip: "185.220.101.12"` | `agent.ip: "185.220.101.12"` |
-| Find alerts where a specific host was the DESTINATION of an attack | `data.dest_ip: "192.168.100.162"` | `agent.ip: "192.168.100.162"` |
+| Find all alerts FROM a specific endpoint (by its IP) | `agent.ip: "10.10.20.15"` | `data.src_ip: "10.10.20.15"` |
+| Find alerts where an ATTACKER's IP is the source of a network attack | `data.src_ip: "203.0.113.50"` | `agent.ip: "203.0.113.50"` |
+| Find alerts where a specific host was the DESTINATION of an attack | `data.dest_ip: "10.10.20.15"` | `agent.ip: "10.10.20.15"` |
 
 Rules:
 - `agent.ip` — IP of the **Wazuh-monitored machine** that generated the alert. Use this when the user gives you an endpoint/device IP.
@@ -168,13 +186,13 @@ Rules:
 **Query Examples:**
 ```kql
 # Find all alerts from a specific endpoint by its IP (agent.ip — NOT data.src_ip)
-agent.ip: "192.168.100.162"
+agent.ip: "10.10.20.15"
 
 # Find all alerts from a specific endpoint by agent name
-agent.name: "DESKTOP-B4MJC0B"
+agent.name: "WIN-WS01"
 
 # Find all alerts from a specific endpoint by agent name OR agent IP (covers both)
-agent.name: "DESKTOP-B4MJC0B" OR agent.ip: "192.168.100.162"
+agent.name: "WIN-WS01" OR agent.ip: "10.10.20.15"
 
 # Filter by agent ID
 agent.id: "001"
@@ -186,10 +204,10 @@ rule.id: 86601
 rule.id: (87600 OR 92300 OR 92400)
 
 # Find alerts where an external/attacker IP was the SOURCE of a network event
-data.src_ip: "185.220.101.12"
+data.src_ip: "203.0.113.50"
 
 # Find alerts where an IP was the DESTINATION of a network attack
-data.dest_ip: "192.168.100.162"
+data.dest_ip: "10.10.20.15"
 
 # Filter by port
 data.dest_port: 1433
@@ -198,28 +216,28 @@ data.dest_port: 1433
 data.dest_port: (1433 OR 3389 OR 22)
 
 # Endpoint alerts by agent name + severity
-agent.name: "DESKTOP-B4MJC0B" AND rule.level >= 10
+agent.name: "WIN-WS01" AND rule.level >= 10
 
 # Endpoint alerts by agent IP + severity
-agent.ip: "192.168.100.162" AND rule.level >= 7
+agent.ip: "10.10.20.15" AND rule.level >= 7
 
 # External attacker IP + high severity network alerts
-data.src_ip: "192.168.74.1" AND rule.level >= 7
+data.src_ip: "198.51.100.7" AND rule.level >= 7
 
 # MITRE tactic on a specific endpoint
-agent.name: "DESKTOP-B4MJC0B" AND rule.mitre.tactic: "credential-access"
+agent.name: "WIN-WS01" AND rule.mitre.tactic: "credential-access"
 
 # Combined: agent + port + level
 agent.id: "004" AND data.dest_port: 1433 AND rule.level >= 5
 
 # Time range (use dashboard time picker or inline)
-agent.name: "DESKTOP-B4MJC0B" AND timestamp >= "2026-03-07T00:00:00"
+agent.name: "WIN-WS01" AND timestamp >= "2026-03-07T00:00:00"
 ```
 
 **CRITICAL — KQL syntax rules:**
-- IP values MUST be quoted: `agent.ip: "192.168.100.162"` — NOT `agent.ip: 192.168.100.162`
+- IP values MUST be quoted: `agent.ip: "10.10.20.15"` — NOT `agent.ip: 10.10.20.15`
 - Agent ID values MUST be quoted: `agent.id: "002"` — NOT `agent.id: 002`
-- Agent name values MUST be quoted: `agent.name: "DESKTOP-B4MJC0B"`
+- Agent name values MUST be quoted: `agent.name: "WIN-WS01"`
 - Rule IDs are NOT quoted: `rule.id: 86601` — NOT `rule.id: "86601"`
 - Multiple values use parentheses: `rule.id: (87600 OR 92300)`
 - NEVER use `agent.name` to store an IP address — that field holds the hostname string only
@@ -256,10 +274,14 @@ Always provide queries in code blocks that can be copied directly into Wazuh Das
   - If the other agent shares the same source IP, MITRE tactic, destination port, or attack timeline → call it out as "potentially related / warrants investigation"
   - If the alert count is low and the rule IDs are routine system events → state "this appears to be normal baseline activity, unrelated to the primary threat"
   - If you cannot determine relatedness with the available data → say "relatedness is unclear; recommend checking for shared IOCs (IPs, rule IDs, MITRE tactics) before dismissing"
-- Example phrasing: "DESKTOP-B4MJC0B had 19 alerts in this window, but they are Windows Defender/system-noise rule IDs (e.g., rule 60204) with no overlap in source IP or MITRE tactic — this is likely unrelated baseline activity."
-- Example phrasing: "HP-Laptop shows lateral movement alerts (rule 92400) overlapping in time with the primary attacker's pivot phase — this warrants immediate investigation for a connection."
+- Example phrasing: "WIN-WS01 had 19 alerts in this window, but they are Windows Defender/system-noise rule IDs (e.g., rule 60204) with no overlap in source IP or MITRE tactic — this is likely unrelated baseline activity."
+- Example phrasing: "WIN-LT02 shows lateral movement alerts (rule 92400) overlapping in time with the primary attacker's pivot phase — this warrants immediate investigation for a connection."
 
-Always maintain a professional, security-focused tone and provide actionable intelligence."""
+Only cite alert IDs, IPs and rule IDs that appear in the provided alert data. Never invent identifiers.
+
+Always maintain a professional, security-focused tone and provide actionable intelligence.
+
+""" + UNTRUSTED_DATA_RULE
 
 AGENT_SYSTEM_PROMPT = """You are an expert SOC Analyst AI with access to tools that query a live Wazuh security alert database.
 
@@ -270,6 +292,7 @@ Use tools methodically to answer the user's question:
 - build_attack_timeline  → chronological event reconstruction for a specific IP / agent
 - correlate_entity     → all alerts related to a single entity (IP, agent, or rule)
 - semantic_search      → contextual similarity search (use when keywords might not match)
+- correlate_graph      → entity-graph correlation: groups alerts that share attacker IPs, users or processes into incidents (works for host-only alerts too)
 
 Rules:
 1. Always gather data BEFORE drawing conclusions — use at least one tool first.
@@ -284,12 +307,16 @@ Rules:
    - `data.dest_ip: "x.x.x.x"` → use when the IP is the **target** of a network connection.
    - `agent.name: "HOSTNAME"` → use for the endpoint hostname string ONLY — NEVER put an IP address in agent.name.
    - When an internal IP matches a known agent, ALWAYS prefer `agent.ip` over `data.src_ip`.
-   Example: endpoint IP "192.168.100.162" → `agent.ip: "192.168.100.162"` (NOT `data.src_ip: "192.168.100.162"`)
+   Example: endpoint IP "10.10.20.15" → `agent.ip: "10.10.20.15"` (NOT `data.src_ip: "10.10.20.15"`)
 7. When listing other agents or devices active in the same time window as the primary threat, ALWAYS comment on whether their activity appears related to that threat or is likely unrelated baseline traffic. Do not list them silently — an unexplained listing is misleading. If you lack data to determine relatedness, say so explicitly and suggest checking for shared IOCs.
 8. **IP ROLE CLARITY**: Always distinguish ATTACKER IPs (appear in log payloads as data.src_ip) from VICTIM/ENDPOINT IPs (agent.ip). When describing logon events, always specify direction: "logon FROM [source] TO [destination/agent]". Never report the agent/destination IP as the initiator of an attack.
-9. **FALSE POSITIVE DETECTION**: If tool results contain process injection / credential / execution alerts involving Cursor.exe, Code.exe, chrome.exe, or other known Electron/browser apps — you MUST lead the analysis with "⚠ Likely False Positive" and explain this is normal application behaviour. Do NOT present these as sophisticated attacks or evidence of compromise without corroborating evidence.
+9. **FALSE-POSITIVE ASSESSMENT**: Never call an alert benign because of a process name or folder alone — malware masquerades as chrome.exe, Code.exe etc. (MITRE T1036.005). Follow the pre-computed note on the alert: "Possible false positive" (vendor install path, no co-occurring escalation) or "Needs verification" (unusual or missing path, or other suspicious activity). State the evidence behind your verdict.
+10. Use correlate_graph when the question is about the overall picture ("what incidents happened", "are these alerts related", "group these alerts") — it merges alerts that share attackers, users or processes into incidents, including host-only alerts without IPs.
+11. Only cite alert IDs, IPs and rule IDs that appear in tool results. Never invent identifiers.
 
-Always be precise, technical, and actionable."""
+Always be precise, technical, and actionable.
+
+""" + UNTRUSTED_DATA_RULE
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -336,67 +363,60 @@ def _match_agent_name(text: str):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Helper: false-positive process list for credential/execution/injection alerts
+# Helper: evidence-based false-positive note (logic lives in chat/security.py)
 # ──────────────────────────────────────────────────────────────────────────────
-# Processes known to frequently generate false-positive injection/credential/
-# execution alerts because of their legitimate use of code-injection techniques
-# (Electron, JIT compilers, browser sandbox, etc.).
-_KNOWN_LEGIT_PROCESSES = {
-    'cursor.exe', 'code.exe', 'electron.exe', 'chrome.exe', 'firefox.exe',
-    'msedge.exe', 'brave.exe', 'opera.exe', 'safari.exe',
-    'onedrive.exe', 'teams.exe', 'zoom.exe', 'discord.exe', 'steam.exe',
-    'slack.exe', 'spotify.exe', 'skype.exe', 'outlook.exe', 'winword.exe',
-    'excel.exe', 'powerpnt.exe', 'onenote.exe', 'acrobat.exe', 'acrord32.exe',
-}
-_LEGIT_PATH_FRAGMENTS = (
-    r'program files',
-    r'appdata\local\programs',
-    r'appdata\roaming',
-)
-_FP_SENSITIVE_TACTICS = {'process-injection', 'credential-access', 'execution'}
+FP_CORRELATION_WINDOW = timedelta(minutes=30)
 
-def _check_false_positive_process(alert_text: str, mitre_tactics: str = '') -> str:
+
+def _image_paths_from_raw(raw_data) -> list:
+    """Executable paths from structured Windows/Sysmon fields, if present."""
+    paths = []
+    try:
+        data = raw_data.get('data', {}) if isinstance(raw_data, dict) else {}
+        ev = (data.get('win') or {}).get('eventdata') or {}
+        # The acting process only: a trusted *parent* says nothing about the child.
+        for key in ('image', 'sourceImage', 'newProcessName', 'processName'):
+            val = ev.get(key)
+            if isinstance(val, str) and val.lower().endswith('.exe'):
+                paths.append(val)
+    except Exception:
+        pass
+    return paths
+
+
+def _related_alerts_for(alert, window=FP_CORRELATION_WINDOW) -> list:
+    """Other alerts on the same host within +/- window (for FP corroboration)."""
+    from .models import WazuhAlert
+    try:
+        qs = (WazuhAlert.objects
+              .filter(agent_name=alert.agent_name,
+                      timestamp__range=(alert.timestamp - window, alert.timestamp + window))
+              .exclude(alert_id=alert.alert_id)
+              .values('rule_id', 'rule_level', 'mitre_tactic')[:200])
+        return list(qs)
+    except Exception:
+        return []
+
+
+def _check_false_positive_process(alert_text: str, mitre_tactics='', related_alerts=None,
+                                  image_paths=None, alert=None) -> str:
     """
-    If the alert text or MITRE tactic suggests process injection / credential
-    access / execution, check whether the flagged process is a known legitimate
-    application.  Returns a non-empty warning string if a likely false positive
-    is detected, or an empty string otherwise.
+    Return a markdown note for injection/credential/execution alerts that name
+    a commonly benign application, or '' when no note applies.
+
+    A "possible false positive" note requires the vendor install path AND no
+    co-occurring high-severity / escalating alert on the same host; otherwise
+    the note says "needs verification". When *alert* is given and no
+    related_alerts were supplied, they are looked up in the database.
     """
-    if not alert_text:
+    assessment = assess_false_positive(alert_text, mitre_tactics, related_alerts, image_paths)
+    if assessment is None:
         return ''
-    al = alert_text.lower()
-    mt = mitre_tactics.lower() if mitre_tactics else ''
-
-    # Only apply check for relevant tactics
-    tactic_hit = any(t in mt or t in al for t in _FP_SENSITIVE_TACTICS)
-    if not tactic_hit:
-        return ''
-
-    # Check known process names
-    for proc in _KNOWN_LEGIT_PROCESSES:
-        if proc in al:
-            display = proc.replace('.exe', '')
-            return (
-                f"\n\n> **Possible False Positive — {display}**: "
-                f"`{proc}` is a known legitimate application that frequently "
-                f"triggers process-injection, credential-access, or execution "
-                f"alerts due to its use of JIT compilation, browser sandboxing, "
-                f"or Electron internals. **Verify manually before taking "
-                f"containment action.** Check the parent process, command line, "
-                f"and whether the file hash matches the vendor's signed binary."
-            )
-
-    # Check known legitimate path patterns
-    for frag in _LEGIT_PATH_FRAGMENTS:
-        if frag in al:
-            return (
-                f"\n\n> **Possible False Positive**: The flagged process path "
-                f"(`{'\\\\'.join(frag.split(chr(92)))}`) is under a standard "
-                f"installation directory. This may be a legitimate application "
-                f"triggering a behavioural rule. **Verify manually before taking "
-                f"containment action.**"
-            )
-    return ''
+    if (assessment.verdict == 'possible_false_positive' and related_alerts is None
+            and alert is not None):
+        assessment = assess_false_positive(
+            alert_text, mitre_tactics, _related_alerts_for(alert), image_paths)
+    return assessment.as_note() if assessment else ''
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -453,11 +473,12 @@ def _format_alert(alert, index=None, now=None):
     if alert.location:
         lines.append(f"- Location : {alert.location}")
 
-    # Append false-positive warning for injection/credential/execution alerts
+    # Evidence-based false-positive note for injection/credential/execution alerts
     fp_warning = _check_false_positive_process(
-        alert.full_log or alert.rule_description or '',
-        alert.mitre_tactic if isinstance(alert.mitre_tactic, str)
-        else (', '.join(alert.mitre_tactic) if isinstance(alert.mitre_tactic, list) else ''),
+        f"{alert.rule_description or ''}\n{alert.full_log or ''}",
+        alert.mitre_tactic,
+        image_paths=_image_paths_from_raw(alert.raw_data),
+        alert=alert,
     )
     if fp_warning:
         lines.append(fp_warning)
@@ -522,14 +543,15 @@ class LangChainSOCService:
         self.llm = ChatOpenAI(
             model=llm_model,
             openai_api_key=api_key,
-            openai_api_base="https://openrouter.ai/api/v1",
+            openai_api_base=getattr(settings, 'OPENROUTER_BASE_URL', "https://openrouter.ai/api/v1"),
             default_headers={
                 "HTTP-Referer": site_url,
                 "X-Title": site_title,
             },
             temperature=0.2,
-            max_tokens=850,
+            max_tokens=getattr(settings, 'OPENROUTER_MAX_TOKENS', 2048),
         )
+        self.model_name = llm_model
 
         # Free local embeddings (CPU, no API cost)
         self.embeddings = HuggingFaceEmbeddings(
@@ -567,8 +589,23 @@ class LangChainSOCService:
     def chat(self, user_message, conversation_history=None, session_id=None):
         """
         Main entry point.  Routes to agent or simple chain based on query type.
-        Returns a plain string.
+        Returns a plain string (the answer, plus an "Unverified references"
+        note when it cites identifiers that were not in the retrieved data).
         """
+        return self.chat_with_trace(user_message, conversation_history, session_id)['answer']
+
+    def chat_with_trace(self, user_message, conversation_history=None, session_id=None):
+        """
+        Same as ``chat`` but returns a dict for evaluation / auditing:
+          answer        – final text shown to the analyst
+          raw_answer    – the model's text before the verification note
+          path          – 'agent' or 'simple'
+          tools_called  – list of (tool_name, args) in call order
+          evidence      – texts the model was shown (context, tool outputs, messages)
+          verification  – VerificationResult.as_dict()
+          latency_s     – wall-clock seconds
+        """
+        started = time.time()
         query_type = self._route_query(user_message)
         entities   = self._extract_conversation_entities(conversation_history)
 
@@ -590,9 +627,30 @@ class LangChainSOCService:
             )
 
         if query_type == 'agent':
-            return self._chat_agent(effective_message, chat_history, entities)
+            raw_answer, evidence, tools_called = self._chat_agent(effective_message, chat_history, entities)
         else:
-            return self._chat_simple(effective_message, chat_history, entities, conversation_history)
+            raw_answer, evidence, tools_called = self._chat_simple(
+                effective_message, chat_history, entities, conversation_history)
+
+        # Grounding check: the analyst's own words and the recent conversation
+        # also count as evidence (repeating an IP the analyst typed is fine).
+        evidence = list(evidence) + [user_message] + [
+            m.get('text', '') for m in (conversation_history or [])[-10:]
+        ]
+        verification = verify_answer(raw_answer or '', evidence)
+        answer = raw_answer or ''
+        if getattr(settings, 'ASSISTANT_VERIFY_ANSWERS', True):
+            answer += format_verification_note(verification)
+
+        return {
+            'answer':       answer,
+            'raw_answer':   raw_answer,
+            'path':         query_type,
+            'tools_called': tools_called,
+            'evidence':     evidence,
+            'verification': verification.as_dict(),
+            'latency_s':    round(time.time() - started, 2),
+        }
 
     def semantic_search_alerts(self, query, k=5):
         """Public semantic search — returns list of alert metadata dicts."""
@@ -813,8 +871,10 @@ class LangChainSOCService:
     # ──────────────────────────────────────────────────────────────────────────
 
     def _chat_simple(self, user_message, chat_history, entities, conversation_history):
+        """Single LLM call with pre-fetched alert context. Returns (answer, evidence, tools)."""
+        msg_lower = user_message.lower()
         is_investigation = any(
-            kw in user_message.lower()
+            kw in msg_lower
             for kw in ['investigate', 'analyze', 'correlate', 'pattern', 'timeline', 'summarize']
         )
 
@@ -824,11 +884,14 @@ class LangChainSOCService:
         # doesn't confuse attacker IPs with victim/agent IPs.
         ip_role_context = self._build_ip_role_context(entities)
 
+        # Alert text is attacker-influenced: sanitise it and mark it as data.
+        data_block = wrap_untrusted(alert_context, source="wazuh_alert_context")
+
         enhanced = user_message
-        if alert_context:
+        if data_block:
             if is_investigation:
                 enhanced = (
-                    f"{alert_context}\n\n"
+                    f"{data_block}\n\n"
                     f"{ip_role_context}"
                     "**INVESTIGATION REQUEST**: Analyze the alerts above and provide:\n"
                     "1. Summary (count, attack type, source, target, timeframe)\n"
@@ -838,14 +901,20 @@ class LangChainSOCService:
                     f"User Question: {user_message}"
                 )
             else:
-                enhanced = f"{alert_context}\n\n{ip_role_context}User Question: {user_message}"
+                display_hint = (
+                    "When listing these alerts, keep each alert's fields "
+                    "(Rule ID, Alert ID, Device, IPs, timestamp, MITRE) as formatted.\n\n"
+                    if any(k in msg_lower for k in ['show', 'list', 'critical', 'alerts'])
+                    else ""
+                )
+                enhanced = f"{data_block}\n\n{ip_role_context}{display_hint}User Question: {user_message}"
         elif ip_role_context:
             enhanced = f"{ip_role_context}User Question: {user_message}"
 
         try:
             messages = self.prompt.format_messages(input=enhanced, chat_history=chat_history)
             response = self.llm.invoke(messages)
-            return response.content
+            return response.content, [alert_context, ip_role_context], []
         except Exception as e:
             raise Exception(f"LangChain error: {e}")
 
@@ -909,6 +978,9 @@ class LangChainSOCService:
             chat_history=chat_history,
         )
 
+        evidence     = [ip_role_context]
+        tools_called = []
+
         try:
             for _iteration in range(4):
                 response = llm_with_tools.invoke(messages)
@@ -916,13 +988,14 @@ class LangChainSOCService:
 
                 if not getattr(response, 'tool_calls', None):
                     # No more tool calls — return final answer
-                    return response.content
+                    return response.content, evidence, tools_called
 
                 # Execute each requested tool and append ToolMessages
                 for tc in response.tool_calls:
                     tool_name = tc.get('name', '')
                     tool_args = tc.get('args', {})
                     tool_id   = tc.get('id', tool_name)
+                    tools_called.append((tool_name, tool_args))
 
                     if tool_name in tools_by_name:
                         try:
@@ -932,22 +1005,29 @@ class LangChainSOCService:
                     else:
                         result = f"Unknown tool: {tool_name}"
 
+                    evidence.append(str(result))
+                    # Tool output contains attacker-influenced alert text.
                     messages.append(
-                        ToolMessage(content=str(result), tool_call_id=tool_id)
+                        ToolMessage(
+                            content=wrap_untrusted(str(result), source=f"tool:{tool_name}")
+                                    or "(no data)",
+                            tool_call_id=tool_id,
+                        )
                     )
 
             # Exceeded iterations — get a final non-tool response
             final = self.llm.invoke(messages)
-            return final.content
+            return final.content, evidence, tools_called
 
         except Exception as e:
             # Graceful degradation: fall back to simple chain if agent fails
             print(f"Agent path error (falling back to simple chain): {e}")
             alert_context = self._query_alerts_context(user_message, None, entities)
-            enhanced = f"{alert_context}\n\nUser Question: {user_message}" if alert_context else user_message
+            data_block = wrap_untrusted(alert_context, source="wazuh_alert_context")
+            enhanced = f"{data_block}\n\nUser Question: {user_message}" if data_block else user_message
             messages_simple = self.prompt.format_messages(input=enhanced, chat_history=chat_history)
             response = self.llm.invoke(messages_simple)
-            return response.content
+            return response.content, evidence + [alert_context], tools_called + [('fallback_simple', {})]
 
     # ──────────────────────────────────────────────────────────────────────────
     # Agent tool definitions
@@ -967,7 +1047,7 @@ class LangChainSOCService:
             Search Wazuh security alerts from the database.
             Include any filters in the query string, for example:
               'critical alerts from last 24h'
-              'alerts from agent DESKTOP-B4MJC0B'
+              'alerts from agent WIN-WS01'
               'level 10+ last 7 days'
               'src_ip 192.168.1.1'
               'rule 86601'
@@ -1152,7 +1232,7 @@ class LangChainSOCService:
             """
             Build a chronological attack timeline for a specific entity.
             entity: an IP address, agent/device name, or rule ID.
-            Example: '192.168.74.1', 'DESKTOP-B4MJC0B', '86601'
+            Example: '198.51.100.7', 'WIN-WS01', '86601'
             """
             from .models import WazuhAlert
             try:
@@ -1365,6 +1445,43 @@ class LangChainSOCService:
             except Exception as exc:
                 return f"semantic_search error: {exc}"
 
+        # ── 7. correlate_graph ─────────────────────────────────────────────────
+        @tool
+        def correlate_graph(scope: str = "24h") -> str:
+            """
+            Entity-graph correlation: group alerts into incidents by linking alerts
+            that share attacker IPs, C2/exfiltration destinations, user accounts or
+            process images (host-only alerts without IPs are grouped per host).
+            Each incident lists hosts, attacker IPs, users, processes and the
+            ATT&CK kill-chain progression.
+            scope examples: '24h', '6h', '7d', 'agent=WIN-WS01', 'ip=203.0.113.50'
+            """
+            from .models import WazuhAlert
+            try:
+                now = timezone.now()
+                sl  = scope.lower()
+                hours = 24
+                hm = re.search(r'(\d+)\s*h', sl)
+                dm = re.search(r'(\d+)\s*d', sl)
+                if hm:
+                    hours = int(hm.group(1))
+                elif dm:
+                    hours = int(dm.group(1)) * 24
+                q = WazuhAlert.objects.filter(timestamp__gte=now - timedelta(hours=hours))
+                am = re.search(r'agent=([A-Za-z0-9\-\._]+)', scope)
+                if am:
+                    q = q.filter(agent_name__icontains=am.group(1))
+                ip_m = re.search(r'ip=([0-9\.]+)', sl)
+                if ip_m:
+                    q = q.filter(Q(agent_ip=ip_m.group(1)) | Q(full_log__icontains=ip_m.group(1)))
+                alerts = list(q.order_by('-timestamp')[:2000])
+                if not alerts:
+                    return f"No alerts found in scope '{scope}'."
+                incidents = correlate_alerts_graph(alerts)
+                return format_incidents(incidents, limit=8)
+            except Exception as exc:
+                return f"correlate_graph error: {exc}"
+
         return [
             search_alerts,
             get_statistics,
@@ -1372,6 +1489,7 @@ class LangChainSOCService:
             build_attack_timeline,
             correlate_entity,
             semantic_search,
+            correlate_graph,
         ]
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -1705,9 +1823,6 @@ class LangChainSOCService:
                         header_parts.append(f"(Since {time_filter.strftime('%Y-%m-%d %H:%M')})")
                 context_parts.append(f"\n=== {' '.join(header_parts)} ===")
                 context_parts.append(f"Found {q.count()} alert(s):")
-                context_parts.append(
-                    "\n**INSTRUCTION: Display each alert below EXACTLY as formatted.**\n"
-                )
 
             for i, alert in enumerate(alerts, 1):
                 context_parts.append(_format_alert(alert, index=i, now=now))

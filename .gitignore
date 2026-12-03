@@ -33,3 +33,11 @@ local_settings.py
 *~
 .DS_Store
 
+.venv/
+
+# Local data — never commit (contains real alerts, hostnames, user paths)
+vector_store/
+certs/
+*.pem
+*.key
+evaluation_results/

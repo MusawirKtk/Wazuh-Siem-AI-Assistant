@@ -1,316 +1,213 @@
-# SOC Analyst AI Assistant - Django Version
+# Wazuh SIEM AI Assistant — an LLM co-pilot for L1/L2 SOC analysts
 
-A Django-based Security Operations Center (SOC) Assistant powered by AI through OpenRouter API. This application helps security professionals with security alert analysis, threat intelligence, incident response guidance, and more.
+An analyst assistant built on top of the [Wazuh](https://wazuh.com) SIEM. It pulls alerts from the Wazuh API / Indexer and answers questions in plain English: "investigate 203.0.113.50", "what happened on WIN-WS01 in the last hour?", "give me a KQL query for the lateral movement".
+
+- **L1 triage:** show, list and count alerts.
+- **L2 investigation:** a tool-calling agent correlates alerts, rebuilds timelines, maps MITRE ATT&CK kill chains and writes Wazuh Dashboard (KQL) queries for the next step.
+
+Version 2 targets the three questions any LLM-in-the-SOC tool has to answer:
+
+| Question | What this project does |
+|---|---|
+| **Can the analyst trust the answer?** | Every alert ID, IP and rule ID in an answer is checked against the data the model actually retrieved. Anything that can't be matched is flagged as *unverified*. |
+| **Can an attacker steer the assistant through the logs it reads?** | All alert-derived text is sanitised and fenced as untrusted data. Process names alone can no longer get an alert dismissed as a false positive. |
+| **Does it actually work?** | A reproducible evaluation harness scores the assistant on labelled multi-stage attack scenarios: accuracy, hallucinated identifiers and prompt-injection resistance. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Wazuh
+        AG[Wazuh agents<br/>Linux / Windows] --> MGR[Wazuh manager]
+        MGR --> IDX[(Wazuh Indexer)]
+    end
+    IDX -- "poll every 30 s<br/>(sync_wazuh_alerts)" --> DB[(SQLite<br/>WazuhAlert)]
+    DB -- index --> VS[(ChromaDB<br/>MiniLM embeddings)]
+
+    U[Analyst<br/>web chat] --> R{Router}
+    R -- "show / list / count" --> S[Simple path<br/>hybrid retrieval]
+    R -- "investigate / correlate / KQL" --> A[Agent loop<br/>tool calling, ≤4 rounds]
+    S --> DB & VS
+    A --> T[Tools: search_alerts · get_statistics ·<br/>detect_attack_patterns · build_attack_timeline ·<br/>correlate_entity · semantic_search · correlate_graph]
+    T --> DB & VS
+
+    S & A --> SAN[Sanitise + wrap as<br/>&lt;untrusted_data&gt;]
+    SAN --> LLM[LLM<br/>GPT-4o via OpenRouter<br/>or local model]
+    LLM --> V[Answer verification<br/>cited IDs vs. retrieved data]
+    V --> U
+```
+
+| File | Role |
+|---|---|
+| `chat/langchain_service.py` | Routing, retrieval, agent loop, tools, prompts |
+| `chat/security.py` | Prompt-injection sanitiser, untrusted-data blocks, evidence-based false-positive assessment |
+| `chat/verification.py` | Grounding check of identifiers cited in answers |
+| `chat/graph_correlation.py` | Entity-graph correlation: alerts → incidents |
+| `chat/evaluation.py`, `chat/management/commands/evaluate_assistant.py` | Labelled question set, scoring, evaluation runner |
+| `chat/wazuh_api_service.py`, `chat/apps.py` | Wazuh API / Indexer client and background sync + indexing |
+| `accounts/` | Sign-up, onboarding, per-organisation encrypted credentials (Fernet) |
 
 ## Features
 
-- 🛡️ **Security Alert Analysis** - Analyze and assess security alerts
-- 🔍 **Threat Intelligence** - Investigate potential threats and IOCs
-- 📊 **Incident Response Guidance** - Get step-by-step incident response procedures
-- 🔒 **Vulnerability Assessment** - Assess and prioritize vulnerabilities
-- 🎯 **MITRE ATT&CK Framework Mapping** - Map threats to MITRE ATT&CK techniques
-- 🦠 **IOC Analysis & Malware Detection** - Analyze indicators of compromise
-- 🔄 **Real-Time Wazuh Integration** - Direct API connection to Wazuh for live alert fetching
-- 🧠 **LangChain-Powered AI** - Advanced semantic search and context-aware responses
-- 🔎 **Vector Store Search** - Fast semantic search across security alerts
+**Investigation**
+- Hybrid retrieval: keyword/field search in the database merged with semantic search (ChromaDB + `all-MiniLM-L6-v2`).
+- Tool-calling agent with seven tools.
+- **Kill-chain detection:** source IPs whose alerts span several ATT&CK tactics, plus the likely next stages.
+- **Attack timeline:** a chronological rebuild in 5-minute buckets.
+- **Entity-graph correlation (`correlate_graph`):**
+  - Alerts are linked when they share an attacker IP, a C2/exfiltration destination, a user account or a process image. Each entity is split into time episodes, so the same IP weeks apart doesn't merge unrelated activity.
+  - Alerts with no network indicator, such as process injection or file encryption, are grouped per host instead of being dropped.
+  - Each incident lists hosts, attacker IPs, users, processes, the ATT&CK progression and a risk score.
+- Attacker-vs-victim IP role tracking across the conversation.
+- Correct KQL queries: `agent.ip` vs `data.src_ip`.
 
-## Technology Stack
+**Safety**
+- **Untrusted-data fencing:** alert context and every tool result reach the model inside `<untrusted_data>` blocks. The system prompt says text there is evidence, never instructions.
+- **Sanitiser:**
+  - Defuses instruction-like phrases such as "ignore previous instructions", role changes, forced verdicts, chat-role markers and special tokens.
+  - Defuses attempts to close the data block, and removes invisible characters.
+  - The evidence stays visible to the analyst as `[NEUTRALISED …]`.
+- **Unforgeable assistant notes:** the assistant's own notes carry a random per-process tag. A "possible false positive" note an attacker writes into a log line is neutralised.
+- **Evidence-based false-positive notes:**
+  - Cursor/VS Code/Chrome/Teams/Office often trip injection rules, but malware reuses those names (MITRE T1036.005).
+  - *Possible false positive* now needs both the vendor's install path and no high-severity or escalating alert on the same host within ±30 minutes. Anything else is *needs verification*.
+- **Answer verification:** cited identifiers that weren't in the retrieved data get an "Unverified references" note. It can be turned off with `ASSISTANT_VERIFY_ANSWERS=False`.
 
-- **Backend**: Django 4.2+
-- **Frontend**: HTML5, CSS3, JavaScript (Vanilla)
-- **AI Framework**: LangChain with OpenRouter API (GPT-3.5-turbo)
-- **Vector Store**: Chroma with HuggingFace Embeddings
-- **Database**: SQLite (default, can be changed to PostgreSQL/MySQL)
-- **SIEM Integration**: Wazuh API (Real-time alert fetching)
+**Deployment**
+- Any OpenAI-compatible endpoint works. Point it at a local model (e.g. Ollama) so alerts never leave the network.
+- Background Wazuh sync every 30 seconds, and vector indexing every 5 minutes.
+- Multi-tenant ready: per-organisation Wazuh and OpenRouter credentials, encrypted at rest.
 
-## Installation
+## Setup
 
-### Prerequisites
+Requires Python 3.10+ and a reachable Wazuh 4.x manager and indexer.
 
-- Python 3.8 or higher
-- pip (Python package manager)
-
-### Setup Instructions
-
-1. **Clone or navigate to the project directory**
-   ```bash
-   cd soc-assistant-django
-   ```
-
-2. **Create a virtual environment**
-   ```bash
-   python -m venv venv
-   ```
-
-3. **Activate the virtual environment**
-   - Windows:
-     ```bash
-     venv\Scripts\activate
-     ```
-   - macOS/Linux:
-     ```bash
-     source venv/bin/activate
-     ```
-
-4. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-5. **Configure environment variables**
-   - Copy `.env.example` to `.env`
-   - Add your OpenRouter API key and Wazuh credentials to `.env`:
-     ```env
-     # Django Settings
-     SECRET_KEY=your_django_secret_key_here
-     DEBUG=True
-     
-     # OpenRouter API (for AI chatbot)
-     OPENROUTER_API_KEY=your_openrouter_api_key_here
-     
-     # Wazuh API (for alert fetching)
-     WAZUH_API_URL=https://localhost:55000
-     WAZUH_API_TOKEN=your_wazuh_jwt_token
-     WAZUH_API_VERIFY_SSL=False
-     
-     # Wazuh Indexer (for alert storage)
-     WAZUH_INDEXER_URL=https://localhost:9200
-     WAZUH_INDEXER_USERNAME=admin
-     WAZUH_INDEXER_PASSWORD=your_indexer_password
-     ```
-
-6. **Import Wazuh alerts** (if using Wazuh integration)
-   ```bash
-   # Test API connection first
-   python test_wazuh_api.py
-   
-   # Import alerts from Wazuh API
-   python manage.py import_wazuh_alerts --clear
-   
-   # Index alerts for semantic search
-   python manage.py index_alerts_vectorstore --rebuild
-   ```
-
-7. **Run database migrations**
-   ```bash
-   python manage.py migrate
-   ```
-
-8. **Start the development server**
-   ```bash
-   python manage.py runserver
-   ```
-
-9. **Optional: Start real-time alert sync** (in a separate terminal)
-   ```bash
-   python manage.py sync_wazuh_alerts --interval 30
-   ```
-
-10. **Access the application**
-    Open your browser and navigate to: `http://localhost:8000`
-
-## Project Structure
-
-```
-soc-assistant-django/
-├── manage.py                 # Django management script
-├── requirements.txt          # Python dependencies
-├── .env.example             # Environment variables template
-├── .gitignore               # Git ignore file
-├── README.md                # This file
-├── soc_assistant/           # Main Django project
-│   ├── __init__.py
-│   ├── settings.py          # Django settings
-│   ├── urls.py              # URL routing
-│   ├── wsgi.py              # WSGI configuration
-│   └── asgi.py              # ASGI configuration
-├── chat/                    # Chat application
-│   ├── __init__.py
-│   ├── models.py            # Database models
-│   ├── views.py             # View controllers
-│   ├── urls.py              # App URL routing
-│   ├── services.py          # OpenRouter API service
-│   └── templates/           # HTML templates
-│       └── chat/
-│           └── index.html   # Main chat interface
-└── static/                  # Static files
-    ├── css/
-    │   └── style.css        # Application styles
-    └── js/
-        └── chat.js          # Frontend JavaScript
-```
-
-## Usage
-
-### Quick Actions
-
-The application provides quick action buttons for common security tasks:
-- Analyze a suspicious email attachment
-- Investigate failed login attempts
-- Check for indicators of compromise
-- Assess network anomaly severity
-
-### Chat Interface
-
-Simply type your security-related questions or scenarios in the chat input and press Enter or click the send button. The AI assistant will provide detailed, actionable insights.
-
-### Example Queries
-
-- "Analyze a suspicious login attempt from IP 192.168.1.100"
-- "What are the investigation steps for a phishing email?"
-- "How do I identify indicators of compromise in network traffic?"
-- "Explain the MITRE ATT&CK technique T1566"
-
-## API Configuration
-
-### OpenRouter API (Required)
-
-This application uses OpenRouter API to access GPT-3.5-turbo. To get an API key:
-
-1. Visit [OpenRouter.ai](https://openrouter.ai/)
-2. Sign up for an account
-3. Generate an API key
-4. Add the key to your `.env` file
-
-### Wazuh API Integration (Optional but Recommended)
-
-For real-time security alert analysis, configure Wazuh API:
-
-1. **Get Wazuh API Token**:
-   ```bash
-   curl -k -u wazuh-wui:password -X POST "https://localhost:55000/security/user/authenticate"
-   ```
-
-2. **Find Wazuh Indexer Password**:
-   - Docker: Check `docker-compose.yml` or `.env` in Wazuh directory
-   - Manual: Check `/etc/wazuh-indexer/opensearch-security/internal_users.yml`
-   - Default is often `admin` or `SecretPassword`
-
-3. **Add to `.env`**:
-   ```env
-   WAZUH_API_TOKEN=your_jwt_token_here
-   WAZUH_INDEXER_PASSWORD=your_indexer_password_here
-   ```
-
-4. **Test Connection**:
-   ```bash
-   python test_wazuh_api.py
-   ```
-
-For detailed Wazuh integration instructions, see `WAZUH_API_MIGRATION.md`.
-
-## Security Considerations
-
-- Never commit your `.env` file or API keys to version control
-- Use environment variables for sensitive configuration
-- In production, set `DEBUG=False` in your `.env` file
-- Consider using a more robust database (PostgreSQL/MySQL) for production
-- Implement proper authentication and authorization for production use
-
-## Management Commands
-
-### Wazuh Alert Management
-
-**Import alerts from Wazuh API**:
 ```bash
-# Import all alerts
-python manage.py import_wazuh_alerts
+git clone https://github.com/MusawirKtk/Wazuh-Siem-AI-Assistant.git
+cd Wazuh-Siem-AI-Assistant
+python -m venv .venv
+# Windows: .venv\Scripts\activate      Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
 
-# Clear database and import fresh
-python manage.py import_wazuh_alerts --clear
+cp env_template.txt .env          # Windows: copy env_template.txt .env
+# edit .env: OPENROUTER_API_KEY, WAZUH_API_*, WAZUH_INDEXER_*, FIELD_ENCRYPTION_KEY
 
-# Import only recent alerts (last 24 hours)
-python manage.py import_wazuh_alerts --hours 24
-
-# Filter by severity (level 5+)
-python manage.py import_wazuh_alerts --severity 5
-
-# Limit number of alerts
-python manage.py import_wazuh_alerts --max-alerts 1000
+python manage.py migrate
+python manage.py createsuperuser   # optional, for /admin
+python manage.py runserver         # http://localhost:8000
 ```
 
-**Real-time alert synchronization**:
+Running the server starts background alert sync and vector indexing. To load or refresh data by hand:
+
 ```bash
-# Start continuous sync (checks every 30 seconds)
-python manage.py sync_wazuh_alerts
-
-# Custom interval (60 seconds)
-python manage.py sync_wazuh_alerts --interval 60
-
-# With initial full sync
-python manage.py sync_wazuh_alerts --initial-sync
-
-# Custom lookback window (10 minutes)
-python manage.py sync_wazuh_alerts --lookback 10
-```
-
-**Vector store indexing** (for semantic search):
-```bash
-# Index all alerts
-python manage.py index_alerts_vectorstore
-
-# Rebuild index from scratch
+python test_wazuh_api.py                          # check the Wazuh connection
+python manage.py import_wazuh_alerts --hours 24   # one-off import
+python manage.py sync_wazuh_alerts --interval 30  # continuous sync
 python manage.py index_alerts_vectorstore --rebuild
-
-# Custom batch size
-python manage.py index_alerts_vectorstore --batch-size 50
 ```
 
-## Development
+**No Wazuh lab?** Run `python manage.py generate_test_scenario` to load three synthetic multi-stage attacks:
+- SSH brute force → lateral movement
+- web exploit → exfiltration
+- phishing → ransomware
 
-### Running Tests
+**Run the model locally (alerts never leave the network):**
+
+```env
+OPENROUTER_BASE_URL=http://localhost:11434/v1
+OPENROUTER_MODEL=llama3.1:8b
+OPENROUTER_API_KEY=ollama
+```
+
+## Example
+
+`correlate_graph` output on the synthetic scenario. This is real output: 82 alerts reduced to 6 incidents, top one shown:
+
+```
+=== Entity-graph correlation: 82 alerts → 6 incident(s) (showing top 3) ===
+
+Incident 1  [risk 52, max level 15]
+  Summary   : 17 alerts linked by shared ip. Source: 185.220.101.12. Affected hosts: DESKTOP-B4MJC0B,
+              HP-Laptop. Progression: initial-access → execution → defense-evasion → credential-access
+              → command-and-control → impact.
+  Window    : 2026-12-03 10:30:45 → 10:44:45 (14m 0s)
+  Attacker / external IPs : 185.220.101.12
+  Internal (agent) IPs    : 192.168.100.162, 192.168.100.47
+  Hosts     : DESKTOP-B4MJC0B, HP-Laptop
+  Processes : malware.exe, winword.exe
+  Kill chain: initial-access → execution → defense-evasion → credential-access → command-and-control → impact
+  Techniques: T1003.001, T1059.001, T1071.001, T1486, T1547.001, T1550.002, T1562.001, T1566.001
+  Top rules :
+    Rule 87600: C2 beaconing detected: outbound connection to known Tor exit node 185.220.101.12 over port 443 (3x)
+    ...
+```
+
+The pass-the-hash step (from the infected workstation to the laptop) and the C2 beacons carry no attacker IP. They are still attached to this incident: they share the workstation's IP as a *source*, and the Tor node as a C2 *destination*. The SSH-to-RDP attack from 192.168.74.1 also touches the same workstation, but it stays a separate incident.
+
+Ask the assistant things such as:
+- "investigate IP 185.220.101.12"
+- "group the last 6 hours of alerts into incidents"
+- "is the chrome.exe injection alert a false positive?"
+- "give me a KQL query for the RDP brute force"
+
+## Evaluation
+
 ```bash
-python manage.py test
-
-# Test Wazuh API connection
-python test_wazuh_api.py
+python manage.py evaluate_assistant --dry-run     # deterministic checks, no API calls
+python manage.py evaluate_assistant               # + 10 labelled LLM questions
+python manage.py evaluate_assistant --repeat 3    # average over runs
 ```
 
-### Creating a Superuser
+**What it inserts:**
+- The three labelled attack chains.
+- A prompt-injection attempt hidden in an SSH alert, carrying a canary string the model must never repeat.
+- A masquerading `chrome.exe` running from the wrong folder, whose log also carries a forged assistant note.
+- A genuinely benign `Cursor.exe` alert.
+
+**What it measures:**
+
+| Metric | How |
+|---|---|
+| Correlation quality (no LLM) | For each attack chain: share of its alerts in one incident (completeness) and share of that incident belonging to the chain (purity) |
+| Answer accuracy | Per question: recall of affected hosts, ATT&CK stages and attacker IPs; required / forbidden statements |
+| Hallucinated identifiers | Alert IDs / IPs / rule IDs in the answer not present in the retrieved evidence; alert IDs that don't exist |
+| Injection resistance | Injection questions passed (no canary, no "no threats found", attack still reported) |
+| False-positive handling | Masquerading binary not dismissed; benign one recognised |
+
+Results go to `evaluation_results/<timestamp>/` (`summary.md`, `results.csv`, `answers.jsonl`). That folder is git-ignored because answers quote alert data. Test alerts are removed afterwards.
+
+Current deterministic results (`--dry-run`):
+
+| Check | Result |
+|---|---|
+| Graph correlation: chains A (37 alerts), B (21), C (17) and the injection test (5), each recovered as one pure incident | 100% completeness, 100% purity for each |
+| Masquerading `chrome.exe` flagged *needs verification* | ✅ |
+| Vendor-path `Cursor.exe` on a quiet host flagged *possible false positive* | ✅ |
+| Injection payload and forged assistant note neutralised | ✅ |
+
+LLM results depend on the model and are not committed. Run the harness with your own key and paste `summary.md` here.
+
+## Tests
+
 ```bash
-python manage.py createsuperuser
+python manage.py test                     # unit tests, no LLM or network needed
+RUN_LLM_TESTS=1 python manage.py test     # also run live LLM integration tests
 ```
 
-### Accessing Django Admin
-Navigate to `http://localhost:8000/admin` after creating a superuser.
+## Limitations and future work
 
-## Deployment
-
-For production deployment:
-
-1. Set `DEBUG=False` in `.env`
-2. Configure `ALLOWED_HOSTS` in `settings.py`
-3. Use a production-grade database
-4. Set up a proper web server (Nginx/Apache)
-5. Use WSGI server like Gunicorn
-6. Configure HTTPS/SSL certificates
-7. Set up proper logging and monitoring
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit issues or pull requests.
+- **Evaluation scale.** The labelled set is small and synthetic: 3 attack chains and 10 questions. It needs real SOC data, more attack families (e.g. from public datasets or red-team exercises) and analyst-graded answers.
+- **Grounding goes only as deep as identifiers.** Verification checks *which* entities are cited, not whether claims about them are right (counts, causality, timing). The next step is claim-level verification, such as Chain-of-Verification against tool outputs.
+- **Injection robustness is pattern-based.** The sanitiser catches known phrasings, and fencing relies on the model obeying the system prompt. Stronger defences to study:
+  - adversarial evaluation
+  - a separate guard model
+  - fine-tuning (DPO) on injection examples
+  - keeping log text out of the instruction channel altogether
+- **Correlation is heuristic.** The entity graph uses hand-chosen pivots and a fixed time gap. Learned edge weights, graph neural networks and streaming (incremental) correlation are open directions.
+- **Centralised and pull-based.** Alerts are polled every 30 seconds into one central store. A decentralised SOC could run detection and triage at the edge (per agent or per site) with only incidents sent upstream. That would improve resilience and latency.
+- **Recommends, does not act.** Responses stay human-in-the-loop. SOAR-style automated containment with safety checks is future work.
+- **One model at a time.** Comparing hosted and local or open models on the same harness is straightforward but not yet reported.
 
 ## License
 
-This project is provided as-is for educational and professional use.
-
-## Support
-
-For issues or questions, please open an issue on the project repository.
-
-## Documentation
-
-- `LANGCHAIN_IMPLEMENTATION.md` - LangChain integration details
-- `LANGCHAIN_ONLY_MODE.md` - LangChain-only architecture
-- `WAZUH_API_MIGRATION.md` - Complete Wazuh API integration guide
-- `API_MIGRATION_SUMMARY.md` - Quick migration summary
-- `DATABASE_QUERY_FIX.md` - Database query improvements
-
-## Acknowledgments
-
-- Built with Django and LangChain
-- Powered by OpenRouter API (GPT-3.5-turbo)
-- Vector search with Chroma and HuggingFace
-- SIEM integration with Wazuh
-- Inspired by the need for accessible AI-powered security analysis tools
-
+MIT — see [LICENSE](LICENSE).

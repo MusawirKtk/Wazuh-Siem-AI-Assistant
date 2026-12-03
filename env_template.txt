@@ -1,13 +1,36 @@
 # Environment Variables Template
-# Copy this file to .env and fill in your values
+# Copy this file to .env and fill in your values. Never commit .env.
 
-# Django Settings
+# ── Django ───────────────────────────────────────────────────────────────────
 SECRET_KEY=your-secret-key-here-generate-a-long-random-string
 DEBUG=True
+# Fernet key for encrypting per-organisation credentials stored in the DB:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+FIELD_ENCRYPTION_KEY=
 
-# OpenRouter API Configuration
+# ── LLM (OpenRouter or any OpenAI-compatible endpoint) ───────────────────────
 OPENROUTER_API_KEY=your-openrouter-api-key-here
+OPENROUTER_MODEL=openai/gpt-4o
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+# Local, offline alternative (Ollama):
+#   OPENROUTER_BASE_URL=http://localhost:11434/v1
+#   OPENROUTER_MODEL=llama3.1:8b
+#   OPENROUTER_API_KEY=ollama
+OPENROUTER_MAX_TOKENS=2048
+
+# Flag answer references (alert IDs, IPs, rule IDs) not found in retrieved data
+ASSISTANT_VERIFY_ANSWERS=True
+
+# ── Wazuh Server API (port 55000) ────────────────────────────────────────────
+WAZUH_API_URL=https://localhost:55000
+WAZUH_API_USERNAME=wazuh-wui
+WAZUH_API_PASSWORD=your-wazuh-api-password
+WAZUH_API_VERIFY_SSL=False
+
+# ── Wazuh Indexer (OpenSearch, port 9200) — where alerts are stored ──────────
+WAZUH_INDEXER_URL=https://localhost:9200
+WAZUH_INDEXER_USERNAME=admin
+WAZUH_INDEXER_PASSWORD=your-indexer-password
 
 # Database (optional - defaults to SQLite)
 # DATABASE_URL=postgresql://user:password@localhost/dbname
-

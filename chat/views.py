@@ -10,6 +10,7 @@ import json
 import uuid
 
 from .langchain_service import get_langchain_service
+from .security import wrap_untrusted
 from .models import ChatMessage, WazuhAlert
 
 
@@ -262,7 +263,7 @@ def send_message(request):
                     "OpenRouter API credits exhausted. Please:\n"
                     "1. Visit https://openrouter.ai/settings/credits\n"
                     "2. Add credits to your account\n"
-                    "3. Or reduce max_tokens in chat/langchain_service.py (currently 1900)\n\n"
+                    "3. Or lower OPENROUTER_MAX_TOKENS in your .env (default 2048)\n\n"
                     f"Technical details: {error_message}"
                 )
             else:
@@ -489,28 +490,30 @@ def analyze_alert(request, alert_id):
     try:
         alert = WazuhAlert.objects.get(id=alert_id)
 
-        prompt = f"""Analyze this security alert and provide detailed insights:
+        alert_block = wrap_untrusted(
+            f"Alert ID: {alert.alert_id}\n"
+            f"Timestamp: {alert.timestamp}\n"
+            f"Severity: {alert.severity} (Level {alert.rule_level})\n"
+            f"Rule: {alert.rule_id} - {alert.rule_description}\n"
+            f"Agent: {alert.agent_name} ({alert.agent_ip or 'N/A'})\n\n"
+            f"MITRE ATT&CK:\n"
+            f"- Tactics:    {', '.join(alert.mitre_tactic) if alert.mitre_tactic else 'None'}\n"
+            f"- Techniques: {', '.join(alert.mitre_technique) if alert.mitre_technique else 'None'}\n"
+            f"- IDs:        {', '.join(alert.mitre_id) if alert.mitre_id else 'None'}\n\n"
+            f"Full Log:\n{alert.full_log or 'No log data'}",
+            source="wazuh_alert",
+        )
 
-Alert ID: {alert.alert_id}
-Timestamp: {alert.timestamp}
-Severity: {alert.severity} (Level {alert.rule_level})
-Rule: {alert.rule_id} - {alert.rule_description}
-Agent: {alert.agent_name} ({alert.agent_ip or 'N/A'})
-
-MITRE ATT&CK:
-- Tactics:    {', '.join(alert.mitre_tactic) if alert.mitre_tactic else 'None'}
-- Techniques: {', '.join(alert.mitre_technique) if alert.mitre_technique else 'None'}
-- IDs:        {', '.join(alert.mitre_id) if alert.mitre_id else 'None'}
-
-Full Log:
-{alert.full_log or 'No log data'}
-
-Please provide:
-1. Threat Assessment
-2. Potential Impact
-3. Recommended Actions
-4. Investigation Steps
-5. False Positive Likelihood"""
+        prompt = (
+            "Analyze this security alert and provide detailed insights.\n\n"
+            f"{alert_block}\n\n"
+            "Please provide:\n"
+            "1. Threat Assessment\n"
+            "2. Potential Impact\n"
+            "3. Recommended Actions\n"
+            "4. Investigation Steps\n"
+            "5. False Positive Likelihood (state the evidence; a process name alone is not evidence)"
+        )
 
         langchain_service = get_langchain_service()
         analysis = langchain_service.chat(prompt, [], None)

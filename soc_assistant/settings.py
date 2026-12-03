@@ -151,7 +151,16 @@ FIELD_ENCRYPTION_KEY = os.getenv('FIELD_ENCRYPTION_KEY', '')
 # ── OpenRouter API Configuration (global fallback — per-org values take precedence) ──
 OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
 OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
-OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'openai/gpt-3.5-turbo')
+OPENROUTER_MODEL = os.getenv('OPENROUTER_MODEL', 'openai/gpt-4o')
+# Any OpenAI-compatible endpoint works here, e.g. a local Ollama server
+# (http://localhost:11434/v1) so alerts never leave the network.
+OPENROUTER_BASE_URL = os.getenv('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1')
+OPENROUTER_MAX_TOKENS = int(os.getenv('OPENROUTER_MAX_TOKENS', '2048'))
+
+# ── Assistant safety features ────────────────────────────────────────────────
+# Append an "Unverified references" note when the answer cites alert IDs, IPs
+# or rule IDs that never appeared in the retrieved alert data.
+ASSISTANT_VERIFY_ANSWERS = os.getenv('ASSISTANT_VERIFY_ANSWERS', 'True') == 'True'
 
 # ── Wazuh API Configuration (global fallback — per-org values take precedence) ──
 WAZUH_API_URL = os.getenv('WAZUH_API_URL', 'https://localhost:55000')
